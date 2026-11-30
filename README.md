@@ -9,7 +9,7 @@
 
 一款纯前端零后端依赖的 **带容量约束车辆路径规划（CVRP）交互式可视化沙盘**。内置高分屏 HTML5 Canvas 交互地图、Web Worker 后台并发求解引擎、**最近邻贪心（Nearest Neighbor）** 与 **平行 Clarke-Wright 节约里程法 + 单路径 2-Opt（Clarke-Wright + 2-Opt）** 双算法实时对比看板，支持桌面端调度台与移动端触控操作。
 
-> **在线演示**：[https://vrp-sandbox.pages.dev](https://vrp-sandbox.pages.dev)（部署至 Cloudflare Pages 后请替换为实际站点域名）
+> **在线演示（Cloudflare Pages）**：[https://vrp-sandbox.pages.dev](https://vrp-sandbox.pages.dev)
 
 ---
 
@@ -117,4 +117,4 @@ npm run build
    - **Framework preset**：`Vue`（或 `Vite`）
    - **Build command**：`npm run build`
    - **Build output directory**：`dist`
-4. 点击 **Save and Deploy**，部署成功后将生成的 `*.pages.dev` 域名替换至本文档顶部的在线演示链接即可。
+4. 点击 **Save and Deploy**，部署成功后即可通过分配的 `*.pages.dev` 域名（本项目已上线至 [https://vrp-sandbox.pages.dev](https://vrp-sandbox.pages.dev)）在线访问，后续推送至 `main` 分支将自动触发重新构建。
