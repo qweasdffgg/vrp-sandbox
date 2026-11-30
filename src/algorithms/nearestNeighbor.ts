@@ -1,10 +1,19 @@
-import type { VehicleConfig, VrpNode, VrpSolution } from '../types/vrp';
-import { buildDistanceMatrix, buildVrpSolution } from './distance';
+import type {
+  UnservedClient,
+  VehicleConfig,
+  VrpNode,
+  VrpSolution,
+} from '../types/vrp';
+import {
+  buildDistanceMatrix,
+  buildVrpSolution,
+  toUnservedClient,
+} from './distance';
 
 /**
  * 最近邻贪心（Nearest Neighbor）CVRP 基准算法：
  * 依次派出车辆，从配送中心出发，每次贪心选取当前位置距离最近且不超过剩余载重的未服务客户。
- * 妥善处理单点超载（demand > maxCapacity）及车辆数受限（maxVehicles）的边界情况。
+ * 妥善处理单点超载（demand > maxCapacity）及车辆数受限（maxVehicles）的边界情况，并区分未分配原因。
  */
 export function solveNearestNeighbor(
   nodes: VrpNode[],
@@ -23,10 +32,19 @@ export function solveNearestNeighbor(
     config.maxVehicles <= 0 ||
     customers.length === 0
   ) {
+    const invalidMaxCap = !Number.isFinite(config.maxCapacity) || config.maxCapacity <= 0;
+    const unservedClients: UnservedClient[] = customers.map((c) =>
+      toUnservedClient(
+        c,
+        invalidMaxCap || c.demand > config.maxCapacity + 1e-9
+          ? 'overload'
+          : 'fleet_limit',
+      ),
+    );
     return buildVrpSolution(
       'nearest_neighbor',
       [],
-      customers.map((c) => c.id),
+      unservedClients,
       depot,
       nodeMap,
       config,
@@ -34,7 +52,7 @@ export function solveNearestNeighbor(
     );
   }
 
-  const overloadIds: string[] = [];
+  const overloadClients: UnservedClient[] = [];
   const feasibleCustomers: VrpNode[] = [];
 
   for (const customer of customers) {
@@ -43,7 +61,7 @@ export function solveNearestNeighbor(
       customer.demand < 0 ||
       customer.demand > config.maxCapacity + 1e-9
     ) {
-      overloadIds.push(customer.id);
+      overloadClients.push(toUnservedClient(customer, 'overload'));
     } else {
       feasibleCustomers.push(customer);
     }
@@ -97,12 +115,20 @@ export function solveNearestNeighbor(
     }
   }
 
-  const unassignedNodeIds = [...overloadIds, ...Array.from(unvisited)];
+  const fleetLimitClients: UnservedClient[] = [];
+  for (const id of unvisited) {
+    const node = nodeMap.get(id);
+    if (node) {
+      fleetLimitClients.push(toUnservedClient(node, 'fleet_limit'));
+    }
+  }
+
+  const unservedClients = [...overloadClients, ...fleetLimitClients];
 
   return buildVrpSolution(
     'nearest_neighbor',
     customerRoutes,
-    unassignedNodeIds,
+    unservedClients,
     depot,
     nodeMap,
     config,

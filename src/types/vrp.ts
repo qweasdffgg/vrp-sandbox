@@ -45,10 +45,26 @@ export interface VehicleRoute {
 
 export type AlgorithmType = 'nearest_neighbor' | 'clarke_wright_2opt';
 
+export type UnservedReason = 'overload' | 'fleet_limit';
+
+/** 未能配送的客户明细及原因分类 */
+export interface UnservedClient {
+  id: string;
+  label: string;
+  demand: number;
+  reason: UnservedReason;
+}
+
 /** 单次算法求解结果 */
 export interface VrpSolution {
   algorithm: AlgorithmType;
   routes: VehicleRoute[];
+  /** 已成功服务的客户数量 */
+  servedCount: number;
+  /** 总客户数量 */
+  totalCount: number;
+  /** 未分配客户明细（含原因分类） */
+  unservedClients: UnservedClient[];
   /** 因单点超载或车辆数不足未能配送的客户 ID */
   unassignedNodeIds: string[];
   /** 汇总 KPI */

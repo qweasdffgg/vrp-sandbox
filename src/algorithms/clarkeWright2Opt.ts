@@ -1,7 +1,13 @@
-import type { VehicleConfig, VrpNode, VrpSolution } from '../types/vrp';
+import type {
+  UnservedClient,
+  VehicleConfig,
+  VrpNode,
+  VrpSolution,
+} from '../types/vrp';
 import {
   buildDistanceMatrix,
   buildVrpSolution,
+  toUnservedClient,
   type DistanceMatrix,
 } from './distance';
 
@@ -154,10 +160,19 @@ export function solveClarkeWright2Opt(
     config.maxVehicles <= 0 ||
     customers.length === 0
   ) {
+    const invalidMaxCap = !Number.isFinite(config.maxCapacity) || config.maxCapacity <= 0;
+    const unservedClients: UnservedClient[] = customers.map((c) =>
+      toUnservedClient(
+        c,
+        invalidMaxCap || c.demand > config.maxCapacity + 1e-9
+          ? 'overload'
+          : 'fleet_limit',
+      ),
+    );
     return buildVrpSolution(
       'clarke_wright_2opt',
       [],
-      customers.map((c) => c.id),
+      unservedClients,
       depot,
       nodeMap,
       config,
@@ -165,7 +180,7 @@ export function solveClarkeWright2Opt(
     );
   }
 
-  const overloadIds: string[] = [];
+  const overloadClients: UnservedClient[] = [];
   const feasibleCustomers: VrpNode[] = [];
 
   for (const customer of customers) {
@@ -174,7 +189,7 @@ export function solveClarkeWright2Opt(
       customer.demand < 0 ||
       customer.demand > config.maxCapacity + 1e-9
     ) {
-      overloadIds.push(customer.id);
+      overloadClients.push(toUnservedClient(customer, 'overload'));
     } else {
       feasibleCustomers.push(customer);
     }
@@ -184,7 +199,7 @@ export function solveClarkeWright2Opt(
     return buildVrpSolution(
       'clarke_wright_2opt',
       [],
-      overloadIds,
+      overloadClients,
       depot,
       nodeMap,
       config,
@@ -352,12 +367,20 @@ export function solveClarkeWright2Opt(
     optimizedRoutes = keptRoutes;
   }
 
-  const unassignedNodeIds = [...overloadIds, ...overflowUnassignedIds];
+  const fleetLimitClients: UnservedClient[] = [];
+  for (const id of overflowUnassignedIds) {
+    const node = nodeMap.get(id);
+    if (node) {
+      fleetLimitClients.push(toUnservedClient(node, 'fleet_limit'));
+    }
+  }
+
+  const unservedClients = [...overloadClients, ...fleetLimitClients];
 
   return buildVrpSolution(
     'clarke_wright_2opt',
     optimizedRoutes,
-    unassignedNodeIds,
+    unservedClients,
     depot,
     nodeMap,
     config,

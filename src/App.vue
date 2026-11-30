@@ -80,6 +80,7 @@ const animationSpeed = ref<number>(1);
 const mobileTab = ref<'controls' | 'kpi' | 'table'>('controls');
 const showAlgorithmModal = ref<boolean>(false);
 const showOnboarding = ref<boolean>(false);
+const randomSeed = ref<string>('2026');
 
 // 20 步撤销历史栈
 const historyStack = ref<SandboxSnapshot[]>([]);
@@ -298,9 +299,14 @@ function handleSelectScenario(id: string) {
   scheduleSolve(true);
 }
 
-function handleGenerateRandom(customerCount: number) {
+function handleGenerateRandom(payload: { customerCount: number; seed: string }) {
   recordUndoSnapshot();
-  const generated = generateRandomScenario(customerCount);
+  const normalizedSeed = payload.seed.trim() || '2026';
+  randomSeed.value = normalizedSeed;
+  const generated = generateRandomScenario({
+    customerCount: payload.customerCount,
+    seed: normalizedSeed,
+  });
   activeScenarioId.value = generated.id;
   activeScenarioName.value = generated.name;
   nodes.value = cloneNodes(generated.nodes);
@@ -528,12 +534,14 @@ function handleImportScenario(payload: {
           :config="config"
           :nodes="nodes"
           :selected-node="selectedNode"
-          :unassigned-node-ids="activeCanvasSolution.unassignedNodeIds"
+          :unserved-clients="activeCanvasSolution.unservedClients"
+          :random-seed="randomSeed"
           :view-mode="viewMode"
           :animating="animating"
           :animation-speed="animationSpeed"
           @select-scenario="handleSelectScenario"
           @generate-random="handleGenerateRandom"
+          @update:random-seed="randomSeed = $event"
           @reset-scenario="handleResetScenario"
           @update:config="handleUpdateConfig"
           @update:view-mode="viewMode = $event"
@@ -743,12 +751,14 @@ function handleImportScenario(payload: {
           :config="config"
           :nodes="nodes"
           :selected-node="selectedNode"
-          :unassigned-node-ids="activeCanvasSolution.unassignedNodeIds"
+          :unserved-clients="activeCanvasSolution.unservedClients"
+          :random-seed="randomSeed"
           :view-mode="viewMode"
           :animating="animating"
           :animation-speed="animationSpeed"
           @select-scenario="handleSelectScenario"
           @generate-random="handleGenerateRandom"
+          @update:random-seed="randomSeed = $event"
           @reset-scenario="handleResetScenario"
           @update:config="handleUpdateConfig"
           @update:view-mode="viewMode = $event"

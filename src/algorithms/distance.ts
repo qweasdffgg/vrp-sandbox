@@ -1,5 +1,7 @@
 import type {
   AlgorithmType,
+  UnservedClient,
+  UnservedReason,
   VehicleConfig,
   VehicleRoute,
   VrpNode,
@@ -198,21 +200,134 @@ export function buildVehicleRoute(
   };
 }
 
+export const INCOMPARABLE_BADGE_TEXT =
+  '部分配送 / 服务对象不同，暂不可直接对比节省率';
+
+export interface SolutionComparisonResult {
+  comparable: boolean;
+  bothFullyServed: boolean;
+  sameServedSet: boolean;
+  incomparableReason: string | null;
+  distanceSaved: number | null;
+  distanceSavedPercent: number | null;
+  costSaved: number | null;
+  costSavedPercent: number | null;
+  vehiclesSaved: number;
+  loadRateDiff: number;
+}
+
+export function toUnservedClient(
+  node: VrpNode,
+  reason: UnservedReason,
+): UnservedClient {
+  return {
+    id: node.id,
+    label: node.label,
+    demand: node.demand,
+    reason,
+  };
+}
+
+/**
+ * 校验基准与优化两套方案是否满足同口径可比条件，并计算对比指标：
+ * 1. 两方案均完成 100% 配送；或
+ * 2. 两方案未分配客户集合完全一致（服务同一批客户）。
+ */
+export function evaluateSolutionComparison(
+  baseline: VrpSolution,
+  optimized: VrpSolution,
+): SolutionComparisonResult {
+  const baseUnserved = baseline.unservedClients.map((c) => c.id);
+  const optUnserved = optimized.unservedClients.map((c) => c.id);
+
+  const bothFullyServed =
+    baseUnserved.length === 0 && optUnserved.length === 0;
+
+  let sameServedSet = false;
+  if (
+    baseline.totalCount === optimized.totalCount &&
+    baseUnserved.length === optUnserved.length
+  ) {
+    const baseSet = new Set(baseUnserved);
+    sameServedSet =
+      baseSet.size === optUnserved.length &&
+      optUnserved.every((id) => baseSet.has(id));
+  }
+
+  const comparable = bothFullyServed || sameServedSet;
+  const vehiclesSaved =
+    baseline.metrics.vehiclesUsed - optimized.metrics.vehiclesUsed;
+  const loadRateDiff = Number(
+    (optimized.metrics.avgLoadRate - baseline.metrics.avgLoadRate).toFixed(4),
+  );
+
+  if (!comparable) {
+    return {
+      comparable: false,
+      bothFullyServed,
+      sameServedSet,
+      incomparableReason: INCOMPARABLE_BADGE_TEXT,
+      distanceSaved: null,
+      distanceSavedPercent: null,
+      costSaved: null,
+      costSavedPercent: null,
+      vehiclesSaved,
+      loadRateDiff,
+    };
+  }
+
+  const distanceSaved = Number(
+    (baseline.metrics.totalDistance - optimized.metrics.totalDistance).toFixed(
+      4,
+    ),
+  );
+  const distanceSavedPercent =
+    baseline.metrics.totalDistance > 0
+      ? Number(((distanceSaved / baseline.metrics.totalDistance) * 100).toFixed(2))
+      : 0;
+
+  const costSaved = Number(
+    (baseline.metrics.totalCost - optimized.metrics.totalCost).toFixed(2),
+  );
+  const costSavedPercent =
+    baseline.metrics.totalCost > 0
+      ? Number(((costSaved / baseline.metrics.totalCost) * 100).toFixed(2))
+      : 0;
+
+  return {
+    comparable: true,
+    bothFullyServed,
+    sameServedSet,
+    incomparableReason: null,
+    distanceSaved,
+    distanceSavedPercent,
+    costSaved,
+    costSavedPercent,
+    vehiclesSaved,
+    loadRateDiff,
+  };
+}
+
 /** 汇总所有车辆路径并生成标准 VrpSolution */
 export function buildVrpSolution(
   algorithm: AlgorithmType,
   customerRoutes: string[][],
-  unassignedNodeIds: string[],
+  unservedClients: UnservedClient[],
   depot: VrpNode | undefined,
   nodeMap: ReadonlyMap<string, VrpNode>,
   config: VehicleConfig,
   computeTimeMs: number,
   matrix?: DistanceMatrix,
 ): VrpSolution {
+  const unassignedNodeIds = unservedClients.map((c) => c.id);
+
   if (!depot) {
     return {
       algorithm,
       routes: [],
+      servedCount: 0,
+      totalCount: unservedClients.length,
+      unservedClients,
       unassignedNodeIds,
       metrics: {
         totalDistance: 0,
@@ -229,6 +344,8 @@ export function buildVrpSolution(
     buildVehicleRoute(index, custIds, depot, nodeMap, config, matrix),
   );
 
+  const servedCount = nonEmptyRoutes.reduce((sum, r) => sum + r.length, 0);
+  const totalCount = servedCount + unservedClients.length;
   const vehiclesUsed = routes.length;
   const totalDistance = Number(
     routes.reduce((sum, r) => sum + r.distance, 0).toFixed(4),
@@ -248,6 +365,9 @@ export function buildVrpSolution(
   return {
     algorithm,
     routes,
+    servedCount,
+    totalCount,
+    unservedClients,
     unassignedNodeIds,
     metrics: {
       totalDistance,

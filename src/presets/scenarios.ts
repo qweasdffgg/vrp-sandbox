@@ -6,6 +6,7 @@ export interface PresetScenario {
   description: string;
   nodes: VrpNode[];
   config: VehicleConfig;
+  seed?: string;
 }
 
 export interface RandomScenarioOptions {
@@ -13,18 +14,40 @@ export interface RandomScenarioOptions {
   customerCount?: number;
   minDemand?: number;
   maxDemand?: number;
-  /** 可选随机种子，不传则使用 Math.random */
-  seed?: number;
+  /** 随机种子（支持数字或字符串），相同种子+相同参数生成完全一致的路网 */
+  seed?: number | string;
 }
 
-function createSeededRng(seed: number): () => number {
-  let state = seed >>> 0;
+/** 将数字或字符串种子确定性映射为 32 位无符号整数（FNV-1a 哈希） */
+export function normalizeSeedToUint32(seed: number | string): number {
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    return (Math.trunc(seed) >>> 0) || 1;
+  }
+  const text = String(seed ?? '').trim() || '2026';
+  if (/^-?\d+$/.test(text)) {
+    return (Number.parseInt(text, 10) >>> 0) || 1;
+  }
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) || 1;
+}
+
+/** Mulberry32 确定性伪随机数生成器 */
+export function createMulberry32(seed: number | string): () => number {
+  let state = normalizeSeedToUint32(seed);
   return () => {
     state = (state + 0x6d2b79f5) >>> 0;
     let t = Math.imul(state ^ (state >>> 15), 1 | state);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+export function generateRandomSeedString(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
 }
 
 function clampCoord(value: number, min = 55, max = 945): number {
@@ -200,8 +223,11 @@ export function generateRandomScenario(
   );
   const minDemand = Math.max(0.5, options.minDemand ?? 0.8);
   const maxDemand = Math.max(minDemand, options.maxDemand ?? 4.2);
-  const rand =
-    options.seed !== undefined ? createSeededRng(options.seed) : Math.random;
+  const normalizedSeedText =
+    options.seed !== undefined && String(options.seed).trim() !== ''
+      ? String(options.seed).trim()
+      : '2026';
+  const rand = createMulberry32(normalizedSeedText);
 
   const nodes: VrpNode[] = [
     {
@@ -251,10 +277,11 @@ export function generateRandomScenario(
   }
 
   return {
-    id: `random_${count}`,
-    name: `随机生成路网 (${count} 客户)`,
-    description: `基于 0 ~ 1000 逻辑坐标系随机生成的 ${count} 个客户节点，需求区间 ${minDemand} ~ ${maxDemand}。`,
+    id: `random_${count}_${normalizedSeedText}`,
+    name: `随机生成路网 (${count} 客户 · 种子 ${normalizedSeedText})`,
+    description: `基于 Mulberry32 确定性种子「${normalizedSeedText}」在 0 ~ 1000 逻辑坐标系生成的 ${count} 个客户节点，需求区间 ${minDemand} ~ ${maxDemand}。`,
     nodes,
+    seed: normalizedSeedText,
     config: {
       maxCapacity: 15,
       maxVehicles: Math.max(4, Math.ceil(count / 4.5)),

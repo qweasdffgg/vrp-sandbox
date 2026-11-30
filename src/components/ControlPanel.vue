@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import {
   AlertTriangle,
+  Dices,
   Layers,
   MapPin,
   Pause,
@@ -12,8 +13,15 @@ import {
   Trash2,
   Warehouse,
 } from 'lucide-vue-next';
-import type { PresetScenario } from '../presets/scenarios';
-import type { VehicleConfig, VrpNode } from '../types/vrp';
+import {
+  generateRandomSeedString,
+  type PresetScenario,
+} from '../presets/scenarios';
+import type {
+  UnservedClient,
+  VehicleConfig,
+  VrpNode,
+} from '../types/vrp';
 import type { CanvasViewMode } from '../utils/export';
 
 const props = defineProps<{
@@ -22,7 +30,8 @@ const props = defineProps<{
   config: VehicleConfig;
   nodes: readonly VrpNode[];
   selectedNode: VrpNode | null;
-  unassignedNodeIds: readonly string[];
+  unservedClients: readonly UnservedClient[];
+  randomSeed: string;
   viewMode: CanvasViewMode;
   animating: boolean;
   animationSpeed: number;
@@ -30,7 +39,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'select-scenario', id: string): void;
-  (e: 'generate-random', customerCount: number): void;
+  (e: 'generate-random', payload: { customerCount: number; seed: string }): void;
+  (e: 'update:randomSeed', seed: string): void;
   (e: 'reset-scenario'): void;
   (e: 'update:config', config: VehicleConfig): void;
   (e: 'update:viewMode', mode: CanvasViewMode): void;
@@ -47,10 +57,6 @@ const emit = defineEmits<{
 
 const randomCount = ref(28);
 
-const nodeMap = computed(
-  () => new Map(props.nodes.map((n) => [n.id, n])),
-);
-
 const customers = computed(() =>
   props.nodes.filter((n) => n.type === 'customer'),
 );
@@ -65,11 +71,22 @@ const fleetCapacity = computed(() =>
   Number((props.config.maxCapacity * props.config.maxVehicles).toFixed(1)),
 );
 
-const unassignedNodes = computed(() =>
-  props.unassignedNodeIds
-    .map((id) => nodeMap.value.get(id))
-    .filter((n): n is VrpNode => Boolean(n)),
+const overloadClients = computed(() =>
+  props.unservedClients.filter((c) => c.reason === 'overload'),
 );
+
+const fleetLimitClients = computed(() =>
+  props.unservedClients.filter((c) => c.reason === 'fleet_limit'),
+);
+
+function handleRollNewSeed() {
+  const nextSeed = generateRandomSeedString();
+  emit('update:randomSeed', nextSeed);
+  emit('generate-random', {
+    customerCount: randomCount.value,
+    seed: nextSeed,
+  });
+}
 
 function updateConfigField(key: keyof VehicleConfig, rawValue: number) {
   if (!Number.isFinite(rawValue)) return;
@@ -106,35 +123,76 @@ function handleNodeLabelChange(label: string) {
 
 <template>
   <div class="space-y-3">
-    <!-- 顶部未分配告警提示 -->
+    <!-- 顶部按原因分类的未分配告警提示 -->
     <section
-      v-if="unassignedNodes.length > 0"
+      v-if="unservedClients.length > 0"
       role="alert"
-      class="rounded-xl border border-rose-200 bg-rose-50 p-3.5 shadow-2xs"
+      class="space-y-2.5 rounded-xl border border-rose-200 bg-rose-50/90 p-3.5 shadow-2xs"
     >
-      <div class="flex items-start gap-2">
-        <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-        <div class="min-w-0 flex-1">
-          <h3 class="text-xs font-bold text-rose-900">
-            存在 {{ unassignedNodes.length }} 个未分配客户节点
-          </h3>
-          <p class="mt-1 text-[11px] leading-relaxed text-rose-700">
-            原因可能为单点需求超过载重上限 ({{ config.maxCapacity }}) 或可用车数不足 ({{ config.maxVehicles }} 辆)。点击下方标签可快速调整：
-          </p>
-          <div class="mt-2 flex flex-wrap gap-1.5">
-            <button
-              v-for="node in unassignedNodes"
-              :key="node.id"
-              type="button"
-              @click="emit('select-node-by-id', node.id)"
-              class="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-800 transition hover:bg-rose-100"
-            >
-              <span>{{ node.label }}</span>
-              <span class="font-semibold text-rose-600">
-                ({{ node.demand > config.maxCapacity ? '超载' : '缺车' }} {{ node.demand }})
-              </span>
-            </button>
-          </div>
+      <div class="flex items-center gap-2">
+        <AlertTriangle class="h-4 w-4 shrink-0 text-rose-600" />
+        <h3 class="text-xs font-bold text-rose-950">
+          未分配客户告警（共 {{ unservedClients.length }} 个）
+        </h3>
+      </div>
+
+      <!-- 原因 1：单点超载 -->
+      <div
+        v-if="overloadClients.length > 0"
+        class="rounded-lg border border-rose-200 bg-white/90 p-2.5"
+      >
+        <div class="flex items-center justify-between gap-1 text-[11px]">
+          <span class="font-bold text-rose-800">
+            单点超载 ({{ overloadClients.length }} 个)
+          </span>
+          <span class="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+            overload
+          </span>
+        </div>
+        <p class="mt-1 text-[11px] text-rose-700">
+          单点需求超过单车限重 ({{ config.maxCapacity }})，<strong>需提高单车限重或拆分订单</strong>：
+        </p>
+        <div class="mt-1.5 flex flex-wrap gap-1">
+          <button
+            v-for="client in overloadClients"
+            :key="`ov-${client.id}`"
+            type="button"
+            @click="emit('select-node-by-id', client.id)"
+            class="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 transition hover:bg-rose-100"
+          >
+            <span>{{ client.id }} · {{ client.label }}</span>
+            <span class="tabular-nums text-rose-600">({{ client.demand }})</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 原因 2：车数 / 总运力不足 -->
+      <div
+        v-if="fleetLimitClients.length > 0"
+        class="rounded-lg border border-amber-200 bg-white/90 p-2.5"
+      >
+        <div class="flex items-center justify-between gap-1 text-[11px]">
+          <span class="font-bold text-amber-900">
+            车数/总运力不足 ({{ fleetLimitClients.length }} 个)
+          </span>
+          <span class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+            fleet_limit
+          </span>
+        </div>
+        <p class="mt-1 text-[11px] text-amber-800">
+          受限于最大车辆数 ({{ config.maxVehicles }} 辆) 或剩余空间，<strong>需增加可用车辆数或调高单车限重</strong>：
+        </p>
+        <div class="mt-1.5 flex flex-wrap gap-1">
+          <button
+            v-for="client in fleetLimitClients"
+            :key="`fl-${client.id}`"
+            type="button"
+            @click="emit('select-node-by-id', client.id)"
+            class="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 transition hover:bg-amber-100"
+          >
+            <span>{{ client.id }} · {{ client.label }}</span>
+            <span class="tabular-nums text-amber-700">({{ client.demand }})</span>
+          </button>
         </div>
       </div>
     </section>
@@ -179,26 +237,62 @@ function handleNodeLabelChange(label: string) {
         </option>
       </select>
 
-      <div class="mt-2.5 flex items-center gap-2">
-        <div class="flex flex-1 items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px]">
-          <span class="text-slate-500">随机点数</span>
-          <input
-            v-model.number="randomCount"
-            type="number"
-            min="15"
-            max="50"
-            aria-label="随机客户点数"
-            class="w-12 rounded border border-slate-200 bg-white px-1 py-0.5 text-center font-semibold text-slate-800 outline-none focus:border-indigo-500"
-          />
+      <div class="mt-2.5 space-y-2">
+        <div class="flex items-center gap-2">
+          <div class="flex flex-1 items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px]">
+            <span class="text-slate-500">随机点数</span>
+            <input
+              v-model.number="randomCount"
+              type="number"
+              min="15"
+              max="50"
+              aria-label="随机客户点数"
+              class="w-12 rounded border border-slate-200 bg-white px-1 py-0.5 text-center font-semibold text-slate-800 outline-none focus:border-indigo-500"
+            />
+          </div>
+          <button
+            type="button"
+            @click="
+              emit('generate-random', {
+                customerCount: randomCount,
+                seed: randomSeed,
+              })
+            "
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-indigo-700 active:scale-[0.98]"
+          >
+            <Shuffle class="h-3.5 w-3.5" />
+            随机生成
+          </button>
         </div>
-        <button
-          type="button"
-          @click="emit('generate-random', randomCount)"
-          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-indigo-700 active:scale-[0.98]"
-        >
-          <Shuffle class="h-3.5 w-3.5" />
-          随机生成
-        </button>
+
+        <!-- 确定性随机种子控制 -->
+        <div class="flex items-center gap-1.5">
+          <div class="flex flex-1 items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px]">
+            <span class="shrink-0 text-slate-500">随机种子</span>
+            <input
+              type="text"
+              aria-label="随机种子"
+              placeholder="输入数字或字符"
+              :value="randomSeed"
+              @input="
+                emit(
+                  'update:randomSeed',
+                  ($event.target as HTMLInputElement).value,
+                )
+              "
+              class="w-full min-w-0 rounded border border-slate-200 bg-white px-2 py-0.5 text-right font-mono text-[11px] font-semibold text-slate-800 outline-none focus:border-indigo-500"
+            />
+          </div>
+          <button
+            type="button"
+            title="生成新种子并刷新路网"
+            @click="handleRollNewSeed"
+            class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+          >
+            <Dices class="h-3.5 w-3.5 text-indigo-600" />
+            换一个
+          </button>
+        </div>
       </div>
     </section>
 

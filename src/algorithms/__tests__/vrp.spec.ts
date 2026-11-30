@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { VehicleConfig, VrpNode, VrpSolution } from '../../types/vrp';
 import {
+  INCOMPARABLE_BADGE_TEXT,
   buildDistanceMatrix,
   calculateRouteCost,
   calculateRouteDistanceKm,
   euclideanDistance,
+  evaluateSolutionComparison,
 } from '../distance';
+import { PRESET_SCENARIOS } from '../../presets/scenarios';
 import { solveNearestNeighbor } from '../nearestNeighbor';
 import { solveClarkeWright2Opt, twoOptRoute } from '../clarkeWright2Opt';
 import { solveAndCompareVrp } from '../../workers/vrp.worker';
@@ -181,9 +184,22 @@ describe('VRP Solvers Core Invariants & Boundary Cases', () => {
 
     expect(nn.unassignedNodeIds).toEqual(['c1']);
     expect(cw.unassignedNodeIds).toEqual(['c1']);
+    expect(nn.servedCount).toBe(3);
+    expect(nn.totalCount).toBe(4);
+    expect(nn.unservedClients).toEqual([
+      { id: 'c1', label: '超载客户A', demand: 25, reason: 'overload' },
+    ]);
+    expect(cw.unservedClients).toEqual([
+      { id: 'c1', label: '超载客户A', demand: 25, reason: 'overload' },
+    ]);
+
+    // 两方案均未分配同一个超载点时，满足同口径可比条件
+    const sameSetComp = evaluateSolutionComparison(nn, cw);
+    expect(sameSetComp.comparable).toBe(true);
+    expect(sameSetComp.sameServedSet).toBe(true);
   });
 
-  it('handles insufficient maxVehicles by capping routes and recording all unserved nodes in unassignedNodeIds', () => {
+  it('handles insufficient maxVehicles by capping routes and recording fleet_limit reasons', () => {
     const nodes = generateRandomVrpNodes(18, 108);
     const tightConfig: VehicleConfig = {
       ...baseConfig,
@@ -201,6 +217,38 @@ describe('VRP Solvers Core Invariants & Boundary Cases', () => {
     expect(cw.routes.length).toBeLessThanOrEqual(2);
     expect(nn.unassignedNodeIds.length).toBeGreaterThan(0);
     expect(cw.unassignedNodeIds.length).toBeGreaterThan(0);
+    expect(nn.unservedClients.every((c) => c.reason === 'fleet_limit')).toBe(true);
+    expect(cw.unservedClients.every((c) => c.reason === 'fleet_limit')).toBe(true);
+    expect(nn.servedCount + nn.unservedClients.length).toBe(18);
+    expect(cw.servedCount + cw.unservedClients.length).toBe(18);
+  });
+
+  it('flags urban_uniform (maxCapacity=8, maxVehicles=2) as incomparable when served sets differ', () => {
+    const urban = PRESET_SCENARIOS[0];
+    const tightConfig: VehicleConfig = {
+      ...urban.config,
+      maxCapacity: 8,
+      maxVehicles: 2,
+    };
+    const nn = solveNearestNeighbor(urban.nodes, tightConfig);
+    const cw = solveClarkeWright2Opt(urban.nodes, tightConfig);
+
+    expect(nn.totalCount).toBe(24);
+    expect(cw.totalCount).toBe(24);
+    expect(nn.unservedClients.length).toBeGreaterThan(0);
+    expect(cw.unservedClients.length).toBeGreaterThan(0);
+    expect(nn.unservedClients.every((c) => c.reason === 'fleet_limit')).toBe(true);
+    expect(cw.unservedClients.every((c) => c.reason === 'fleet_limit')).toBe(true);
+
+    const comp = evaluateSolutionComparison(nn, cw);
+    if (!comp.sameServedSet) {
+      expect(comp.comparable).toBe(false);
+      expect(comp.distanceSaved).toBeNull();
+      expect(comp.distanceSavedPercent).toBeNull();
+      expect(comp.costSaved).toBeNull();
+      expect(comp.costSavedPercent).toBeNull();
+      expect(comp.incomparableReason).toBe(INCOMPARABLE_BADGE_TEXT);
+    }
   });
 
   it('terminates cleanly on zero-demand customers, missing depot, or zero capacity/vehicles', () => {

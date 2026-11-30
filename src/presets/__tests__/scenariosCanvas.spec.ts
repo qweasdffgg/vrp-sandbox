@@ -55,12 +55,17 @@ describe('Preset Logistics Scenarios & Random Generator', () => {
     expect(cw.metrics.totalDistance).toBeLessThanOrEqual(nn.metrics.totalDistance);
   });
 
-  it('generateRandomScenario generates 15~50 customers with clamping', () => {
+  it('generateRandomScenario generates 15~50 customers with clamping and deterministic seeds', () => {
     const low = generateRandomScenario(5);
     expect(low.nodes.filter((n) => n.type === 'customer')).toHaveLength(15);
 
-    const mid = generateRandomScenario({ customerCount: 32, seed: 123 });
-    expect(mid.nodes.filter((n) => n.type === 'customer')).toHaveLength(32);
+    const midA = generateRandomScenario({ customerCount: 32, seed: 'alpha-42' });
+    const midB = generateRandomScenario({ customerCount: 32, seed: 'alpha-42' });
+    const midDiff = generateRandomScenario({ customerCount: 32, seed: 'beta-99' });
+
+    expect(midA.nodes.filter((n) => n.type === 'customer')).toHaveLength(32);
+    expect(midA.nodes).toEqual(midB.nodes);
+    expect(midA.nodes).not.toEqual(midDiff.nodes);
 
     const high = generateRandomScenario(80);
     expect(high.nodes.filter((n) => n.type === 'customer')).toHaveLength(50);

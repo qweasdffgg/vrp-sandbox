@@ -10,12 +10,17 @@ import {
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleDollarSign,
   Gauge,
   Route,
   TrendingDown,
   Truck,
 } from 'lucide-vue-next';
+import { evaluateSolutionComparison } from '../algorithms/distance';
 import type { VehicleConfig, VrpSolution } from '../types/vrp';
 
 echarts.use([
@@ -40,46 +45,19 @@ const emit = defineEmits<{
 
 const compareChartEl = ref<HTMLDivElement | null>(null);
 const loadChartEl = ref<HTMLDivElement | null>(null);
+const showOptUnserved = ref(false);
+const showBaseUnserved = ref(false);
 
 // 保持纯 JS 变量存放 ECharts 实例，避免 Vue 响应式代理干扰
 let compareChart: echarts.ECharts | null = null;
 let loadChart: echarts.ECharts | null = null;
 let chartResizeObserver: ResizeObserver | null = null;
 
-const distSaved = computed(
-  () =>
-    props.baselineSolution.metrics.totalDistance -
-    props.optimizedSolution.metrics.totalDistance,
-);
-const distSavedPct = computed(() =>
-  props.baselineSolution.metrics.totalDistance > 0
-    ? (distSaved.value / props.baselineSolution.metrics.totalDistance) * 100
-    : 0,
+const comparison = computed(() =>
+  evaluateSolutionComparison(props.baselineSolution, props.optimizedSolution),
 );
 
-const costSaved = computed(
-  () =>
-    props.baselineSolution.metrics.totalCost -
-    props.optimizedSolution.metrics.totalCost,
-);
-const costSavedPct = computed(() =>
-  props.baselineSolution.metrics.totalCost > 0
-    ? (costSaved.value / props.baselineSolution.metrics.totalCost) * 100
-    : 0,
-);
-
-const vehiclesDiff = computed(
-  () =>
-    props.baselineSolution.metrics.vehiclesUsed -
-    props.optimizedSolution.metrics.vehiclesUsed,
-);
-
-const loadRateDiffPct = computed(
-  () =>
-    (props.optimizedSolution.metrics.avgLoadRate -
-      props.baselineSolution.metrics.avgLoadRate) *
-    100,
-);
+const loadRateDiffPct = computed(() => comparison.value.loadRateDiff * 100);
 
 function renderCompareChart() {
   if (!compareChart) return;
@@ -357,6 +335,120 @@ watch(
 
 <template>
   <div class="space-y-3">
+    <!-- 双方案服务覆盖率与同口径可比性校验卡片 -->
+    <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-bold text-slate-800">客户覆盖率与对比口径</span>
+        <span
+          v-if="!comparison.comparable"
+          data-testid="incomparable-badge"
+          class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800"
+        >
+          <AlertTriangle class="h-3 w-3 shrink-0 text-amber-600" />
+          {{ comparison.incomparableReason }}
+        </span>
+        <span
+          v-else-if="comparison.bothFullyServed"
+          class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
+        >
+          <CheckCircle2 class="h-3 w-3" />
+          100% 全覆盖可比
+        </span>
+        <span
+          v-else
+          class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700"
+        >
+          服务对象一致 · 同口径可比
+        </span>
+      </div>
+
+      <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <!-- 优化方案覆盖率 -->
+        <div class="rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 text-[11px]">
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="font-semibold text-indigo-700">优化 (CW+2-Opt)</span>
+            <span class="font-bold tabular-nums text-slate-800">
+              已服务：{{ optimizedSolution.servedCount }} / {{ optimizedSolution.totalCount }} 个客户
+            </span>
+          </div>
+          <div
+            v-if="optimizedSolution.unservedClients.length > 0"
+            class="mt-1.5"
+          >
+            <button
+              type="button"
+              @click="showOptUnserved = !showOptUnserved"
+              class="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 hover:underline"
+            >
+              <span>未分配 {{ optimizedSolution.unservedClients.length }} 个</span>
+              <ChevronUp v-if="showOptUnserved" class="h-3 w-3" />
+              <ChevronDown v-else class="h-3 w-3" />
+            </button>
+            <div
+              v-if="showOptUnserved"
+              class="mt-1.5 max-h-24 space-y-1 overflow-y-auto rounded border border-rose-200 bg-white p-1.5"
+            >
+              <div
+                v-for="client in optimizedSolution.unservedClients"
+                :key="`opt-${client.id}`"
+                class="flex items-center justify-between gap-1 text-[10px]"
+              >
+                <span class="truncate font-medium text-slate-700">
+                  {{ client.id }} ({{ client.label }})
+                </span>
+                <span class="shrink-0 tabular-nums text-rose-700">
+                  需求 {{ client.demand }} ·
+                  {{ client.reason === 'overload' ? '超载' : '运力不足' }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 基准方案覆盖率 -->
+        <div class="rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 text-[11px]">
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="font-semibold text-slate-700">基准 (最近邻)</span>
+            <span class="font-bold tabular-nums text-slate-800">
+              已服务：{{ baselineSolution.servedCount }} / {{ baselineSolution.totalCount }} 个客户
+            </span>
+          </div>
+          <div
+            v-if="baselineSolution.unservedClients.length > 0"
+            class="mt-1.5"
+          >
+            <button
+              type="button"
+              @click="showBaseUnserved = !showBaseUnserved"
+              class="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 hover:underline"
+            >
+              <span>未分配 {{ baselineSolution.unservedClients.length }} 个</span>
+              <ChevronUp v-if="showBaseUnserved" class="h-3 w-3" />
+              <ChevronDown v-else class="h-3 w-3" />
+            </button>
+            <div
+              v-if="showBaseUnserved"
+              class="mt-1.5 max-h-24 space-y-1 overflow-y-auto rounded border border-rose-200 bg-white p-1.5"
+            >
+              <div
+                v-for="client in baselineSolution.unservedClients"
+                :key="`base-${client.id}`"
+                class="flex items-center justify-between gap-1 text-[10px]"
+              >
+                <span class="truncate font-medium text-slate-700">
+                  {{ client.id }} ({{ client.label }})
+                </span>
+                <span class="shrink-0 tabular-nums text-rose-700">
+                  需求 {{ client.demand }} ·
+                  {{ client.reason === 'overload' ? '超载' : '运力不足' }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 4 张核心 KPI 对比卡片 -->
     <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-2">
       <!-- KPI 1: 总配送里程 -->
@@ -372,20 +464,38 @@ watch(
           <span class="text-[11px] text-slate-500">km</span>
         </div>
         <div class="mt-1.5 flex items-center gap-1 text-[11px]">
-          <span
-            :class="[
-              'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-semibold',
-              distSaved >= 0
-                ? 'bg-emerald-50 text-emerald-700'
-                : 'bg-amber-50 text-amber-700',
-            ]"
-          >
-            <TrendingDown class="h-3 w-3" />
-            {{ distSaved >= 0 ? `降 ${distSavedPct.toFixed(1)}%` : `增 ${Math.abs(distSavedPct).toFixed(1)}%` }}
-          </span>
-          <span class="truncate text-slate-400">
-            ({{ distSaved >= 0 ? `-${distSaved.toFixed(1)}` : `+${Math.abs(distSaved).toFixed(1)}` }} km)
-          </span>
+          <template v-if="comparison.comparable && comparison.distanceSaved !== null && comparison.distanceSavedPercent !== null">
+            <span
+              :class="[
+                'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-semibold',
+                comparison.distanceSaved >= 0
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-amber-50 text-amber-700',
+              ]"
+            >
+              <TrendingDown class="h-3 w-3" />
+              {{
+                comparison.distanceSaved >= 0
+                  ? `降 ${comparison.distanceSavedPercent.toFixed(1)}%`
+                  : `增 ${Math.abs(comparison.distanceSavedPercent).toFixed(1)}%`
+              }}
+            </span>
+            <span class="truncate text-slate-400">
+              ({{
+                comparison.distanceSaved >= 0
+                  ? `-${comparison.distanceSaved.toFixed(1)}`
+                  : `+${Math.abs(comparison.distanceSaved).toFixed(1)}`
+              }} km)
+            </span>
+          </template>
+          <template v-else>
+            <span class="rounded-full bg-slate-100 px-1.5 py-0.5 font-medium text-slate-400">
+              暂不可比
+            </span>
+            <span class="truncate text-slate-400">
+              基准 {{ baselineSolution.metrics.totalDistance.toFixed(1) }} km
+            </span>
+          </template>
         </div>
       </div>
 
@@ -402,19 +512,37 @@ watch(
           </span>
         </div>
         <div class="mt-1.5 flex items-center gap-1 text-[11px]">
-          <span
-            :class="[
-              'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-semibold',
-              costSaved >= 0
-                ? 'bg-emerald-50 text-emerald-700'
-                : 'bg-amber-50 text-amber-700',
-            ]"
-          >
-            {{ costSaved >= 0 ? `省 ${costSavedPct.toFixed(1)}%` : `增 ${Math.abs(costSavedPct).toFixed(1)}%` }}
-          </span>
-          <span class="truncate text-slate-400">
-            ({{ costSaved >= 0 ? `-¥${costSaved.toFixed(0)}` : `+¥${Math.abs(costSaved).toFixed(0)}` }})
-          </span>
+          <template v-if="comparison.comparable && comparison.costSaved !== null && comparison.costSavedPercent !== null">
+            <span
+              :class="[
+                'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-semibold',
+                comparison.costSaved >= 0
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-amber-50 text-amber-700',
+              ]"
+            >
+              {{
+                comparison.costSaved >= 0
+                  ? `省 ${comparison.costSavedPercent.toFixed(1)}%`
+                  : `增 ${Math.abs(comparison.costSavedPercent).toFixed(1)}%`
+              }}
+            </span>
+            <span class="truncate text-slate-400">
+              ({{
+                comparison.costSaved >= 0
+                  ? `-¥${comparison.costSaved.toFixed(0)}`
+                  : `+¥${Math.abs(comparison.costSaved).toFixed(0)}`
+              }})
+            </span>
+          </template>
+          <template v-else>
+            <span class="rounded-full bg-slate-100 px-1.5 py-0.5 font-medium text-slate-400">
+              暂不可比
+            </span>
+            <span class="truncate text-slate-400">
+              基准 ¥{{ baselineSolution.metrics.totalCost.toFixed(0) }}
+            </span>
+          </template>
         </div>
       </div>
 
@@ -436,19 +564,19 @@ watch(
           <span
             :class="[
               'rounded-full px-1.5 py-0.5 font-semibold',
-              vehiclesDiff > 0
+              comparison.vehiclesSaved > 0
                 ? 'bg-emerald-50 text-emerald-700'
-                : vehiclesDiff === 0
+                : comparison.vehiclesSaved === 0
                   ? 'bg-slate-100 text-slate-600'
                   : 'bg-amber-50 text-amber-700',
             ]"
           >
             {{
-              vehiclesDiff > 0
-                ? `少用 ${vehiclesDiff} 辆`
-                : vehiclesDiff === 0
+              comparison.vehiclesSaved > 0
+                ? `少用 ${comparison.vehiclesSaved} 辆`
+                : comparison.vehiclesSaved === 0
                   ? '车数持平'
-                  : `多用 ${Math.abs(vehiclesDiff)} 辆`
+                  : `多用 ${Math.abs(comparison.vehiclesSaved)} 辆`
             }}
           </span>
           <span class="truncate text-slate-400">

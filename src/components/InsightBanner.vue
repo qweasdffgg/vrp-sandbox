@@ -6,6 +6,7 @@ import {
   Sparkles,
   Undo2,
 } from 'lucide-vue-next';
+import { evaluateSolutionComparison } from '../algorithms/distance';
 import type { VrpSolution } from '../types/vrp';
 
 const props = defineProps<{
@@ -21,28 +22,8 @@ const emit = defineEmits<{
   (e: 'restore-scenario'): void;
 }>();
 
-const distSaved = computed(
-  () =>
-    props.baselineSolution.metrics.totalDistance -
-    props.optimizedSolution.metrics.totalDistance,
-);
-
-const distSavedPct = computed(() =>
-  props.baselineSolution.metrics.totalDistance > 0
-    ? (distSaved.value / props.baselineSolution.metrics.totalDistance) * 100
-    : 0,
-);
-
-const costSaved = computed(
-  () =>
-    props.baselineSolution.metrics.totalCost -
-    props.optimizedSolution.metrics.totalCost,
-);
-
-const vehicleSaved = computed(
-  () =>
-    props.baselineSolution.metrics.vehiclesUsed -
-    props.optimizedSolution.metrics.vehiclesUsed,
+const comparison = computed(() =>
+  evaluateSolutionComparison(props.baselineSolution, props.optimizedSolution),
 );
 </script>
 
@@ -50,15 +31,15 @@ const vehicleSaved = computed(
   <div
     :class="[
       'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs shadow-2xs transition-colors',
-      unassignedCount > 0
-        ? 'border-rose-200 bg-rose-50/90 text-rose-900'
+      !comparison.comparable || unassignedCount > 0
+        ? 'border-amber-200 bg-amber-50/90 text-amber-950'
         : 'border-indigo-200/80 bg-white text-slate-800',
     ]"
   >
-    <!-- 左侧：核心对比结论或运力告警 -->
+    <!-- 左侧：核心对比结论或口径/运力告警 -->
     <div class="flex min-w-0 flex-1 items-center gap-2">
       <div
-        v-if="unassignedCount > 0"
+        v-if="!comparison.comparable || unassignedCount > 0"
         class="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-rose-600 text-white"
       >
         <AlertTriangle class="h-3.5 w-3.5" />
@@ -71,30 +52,44 @@ const vehicleSaved = computed(
       </div>
 
       <p
-        v-if="unassignedCount > 0"
+        v-if="!comparison.comparable"
+        class="min-w-0 text-[11px] leading-snug font-semibold text-amber-900 sm:text-xs"
+      >
+        {{ comparison.incomparableReason }}（优化已服务 {{ optimizedSolution.servedCount }}/{{ optimizedSolution.totalCount }} · 基准已服务 {{ baselineSolution.servedCount }}/{{ baselineSolution.totalCount }}）
+      </p>
+
+      <p
+        v-else-if="unassignedCount > 0"
         class="min-w-0 text-[11px] leading-snug font-semibold text-rose-800 sm:text-xs"
       >
-        运力不足告警：当前有 <strong>{{ unassignedCount }}</strong> 个客户未分配（单点超载或车辆上限不足），请调高限重或增加车辆数
+        运力受限：两方案均未分配 {{ unassignedCount }} 个客户（已服务 {{ optimizedSolution.servedCount }}/{{ optimizedSolution.totalCount }}），同口径对比下较基准节省
+        {{ comparison.distanceSavedPercent?.toFixed(1) ?? '0.0' }}% 里程
       </p>
 
       <p
         v-else
         class="min-w-0 text-[11px] leading-snug text-slate-700 sm:text-xs"
       >
-        <template v-if="distSaved >= 0">
+        <template
+          v-if="
+            comparison.distanceSaved !== null &&
+            comparison.distanceSavedPercent !== null &&
+            comparison.distanceSaved >= 0
+          "
+        >
           当前优化方案较基准节省
           <strong class="font-bold text-emerald-700 tabular-nums">
-            {{ distSavedPct.toFixed(1) }}%
+            {{ comparison.distanceSavedPercent.toFixed(1) }}%
           </strong>
-          里程（-{{ distSaved.toFixed(1) }} km）·
-          <template v-if="costSaved >= 0">
+          里程（-{{ comparison.distanceSaved.toFixed(1) }} km）·
+          <template v-if="comparison.costSaved !== null && comparison.costSaved >= 0">
             节省成本
             <strong class="font-bold text-indigo-700 tabular-nums">
-              ¥{{ costSaved.toFixed(0) }}
+              ¥{{ comparison.costSaved.toFixed(0) }}
             </strong>
           </template>
-          <template v-else>
-            成本变动 +¥{{ Math.abs(costSaved).toFixed(0) }}
+          <template v-else-if="comparison.costSaved !== null">
+            成本变动 +¥{{ Math.abs(comparison.costSaved).toFixed(0) }}
           </template>
         </template>
         <template v-else>
@@ -108,10 +103,10 @@ const vehicleSaved = computed(
           </strong>
         </template>
         <span
-          v-if="vehicleSaved > 0"
+          v-if="comparison.vehiclesSaved > 0"
           class="ml-1.5 hidden rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 sm:inline-block"
         >
-          少派 {{ vehicleSaved }} 车
+          少派 {{ comparison.vehiclesSaved }} 车
         </span>
       </p>
     </div>

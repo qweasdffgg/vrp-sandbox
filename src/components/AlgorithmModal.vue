@@ -177,17 +177,20 @@ onBeforeUnmount(() => {
           <section class="rounded-xl border border-rose-200 bg-rose-50/55 p-3.5">
             <h3 class="flex items-center gap-1.5 text-xs font-bold text-rose-950 sm:text-sm">
               <AlertTriangle class="h-4 w-4 shrink-0 text-rose-600" />
-              4. 业务边界处理与异常告警
+              4. 可行解判定、KPI 对比规则与随机复现
             </h3>
             <ul class="mt-1.5 list-disc space-y-1 pl-4 text-slate-700">
               <li>
-                <strong>单点超载（demand &gt; 单车最大载重）：</strong> 单辆车无法拆分装载该客户需求，求解前直接隔离并写入 <code class="rounded bg-white px-1 font-mono text-[11px] text-rose-700">unassignedNodeIds</code>。
+                <strong>单点超载（Overload）：</strong> 单个客户需求量大于单车最大载重，属于硬约束冲突；需调高单车限重或拆分订单，并在未分配告警区归入「单点超载」。
               </li>
               <li>
-                <strong>运力不足（所需车次 &gt; 可用车辆上限）：</strong> 超出可用车辆数的客户经尽力插空装箱后，仍无法容纳的节点同样写入 <code class="rounded bg-white px-1 font-mono text-[11px] text-rose-700">unassignedNodeIds</code>，确保绝不死循环或静默丢点。
+                <strong>运力不足（Fleet Limit）：</strong> 单点未超载，但受限于可用车辆上限或剩余装载空间无法纳入车队；需增加可用车辆数或调高单车限重，并在告警区归入「车数 / 总运力不足」，画布同步以<strong>红色虚线圈</strong>高亮。
               </li>
               <li>
-                <strong>可视化告警联动：</strong> 存在未分配节点时，控制栏顶部弹出红色告警条并区分「超载 / 缺车」原因，画布上以<strong>红色虚线圈</strong>同步高亮对应客户。
+                <strong>KPI 同口径可比性校验：</strong> 遵循“先看覆盖率，再看成本”原则——仅当两方案均完成 100% 配送，或未分配客户集合完全一致时，才计算并展示「里程节省%」与「成本节省%」；若服务对象不同，自动隐藏节省比例并标注“部分配送 / 服务对象不同，暂不可直接对比节省率”。
+              </li>
+              <li>
+                <strong>随机种子复现（Seed）：</strong> 随机场景采用确定性伪随机数生成器（<code class="rounded bg-white px-1 font-mono text-[11px] text-rose-700">Mulberry32</code>），相同场景参数与相同随机种子下生成的客户坐标与需求分布 100% 一致，便于算例分享与实验复现。
               </li>
             </ul>
           </section>

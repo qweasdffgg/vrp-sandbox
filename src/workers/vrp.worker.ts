@@ -1,4 +1,8 @@
 import { solveClarkeWright2Opt } from '../algorithms/clarkeWright2Opt';
+import {
+  evaluateSolutionComparison,
+  type SolutionComparisonResult,
+} from '../algorithms/distance';
 import { solveNearestNeighbor } from '../algorithms/nearestNeighbor';
 import type {
   AlgorithmType,
@@ -16,14 +20,7 @@ export interface VrpWorkerRequest {
   executionMode?: WorkerExecutionMode;
 }
 
-export interface VrpComparisonSummary {
-  distanceSaved: number;
-  distanceSavedPercent: number;
-  costSaved: number;
-  costSavedPercent: number;
-  vehiclesSaved: number;
-  loadRateDiff: number;
-}
+export type VrpComparisonSummary = SolutionComparisonResult;
 
 export interface VrpWorkerSuccessPayload {
   ok: true;
@@ -44,41 +41,6 @@ export interface VrpWorkerErrorPayload {
 export type VrpWorkerResponse =
   | VrpWorkerSuccessPayload
   | VrpWorkerErrorPayload;
-
-function buildComparisonSummary(
-  nn: VrpSolution,
-  cw: VrpSolution,
-): VrpComparisonSummary {
-  const distanceSaved = Number(
-    (nn.metrics.totalDistance - cw.metrics.totalDistance).toFixed(4),
-  );
-  const distanceSavedPercent =
-    nn.metrics.totalDistance > 0
-      ? Number(((distanceSaved / nn.metrics.totalDistance) * 100).toFixed(2))
-      : 0;
-
-  const costSaved = Number(
-    (nn.metrics.totalCost - cw.metrics.totalCost).toFixed(2),
-  );
-  const costSavedPercent =
-    nn.metrics.totalCost > 0
-      ? Number(((costSaved / nn.metrics.totalCost) * 100).toFixed(2))
-      : 0;
-
-  const vehiclesSaved = nn.metrics.vehiclesUsed - cw.metrics.vehiclesUsed;
-  const loadRateDiff = Number(
-    (cw.metrics.avgLoadRate - nn.metrics.avgLoadRate).toFixed(4),
-  );
-
-  return {
-    distanceSaved,
-    distanceSavedPercent,
-    costSaved,
-    costSavedPercent,
-    vehiclesSaved,
-    loadRateDiff,
-  };
-}
 
 /**
  * 在后台或测试环境中统一求解并对比两种 VRP 算法（支持并发调度或顺序执行）
@@ -116,7 +78,7 @@ export async function solveAndCompareVrp(
       nearest_neighbor: nearestNeighbor,
       clarke_wright_2opt: clarkeWright2Opt,
     },
-    comparison: buildComparisonSummary(nearestNeighbor, clarkeWright2Opt),
+    comparison: evaluateSolutionComparison(nearestNeighbor, clarkeWright2Opt),
     totalComputeTimeMs,
   };
 }
