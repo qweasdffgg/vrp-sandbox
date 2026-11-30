@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest';
+import { solveClarkeWright2Opt } from '../../algorithms/clarkeWright2Opt';
+import { solveNearestNeighbor } from '../../algorithms/nearestNeighbor';
+import {
+  canvasToLogical,
+  computeViewportTransform,
+  hitTestNode,
+  hitTestRoute,
+  logicalToCanvas,
+} from '../../canvas/renderer';
+import {
+  PRESET_SCENARIOS,
+  generateRandomScenario,
+} from '../scenarios';
+
+describe('Preset Logistics Scenarios & Random Generator', () => {
+  it('provides 3 preset scenarios with exact depot & customer counts in 0~1000 space', () => {
+    expect(PRESET_SCENARIOS).toHaveLength(3);
+
+    const [urban, suburban, industrial] = PRESET_SCENARIOS;
+
+    expect(urban.id).toBe('urban_uniform');
+    expect(urban.nodes.filter((n) => n.type === 'depot')).toHaveLength(1);
+    expect(urban.nodes.filter((n) => n.type === 'customer')).toHaveLength(24);
+
+    expect(suburban.id).toBe('suburban_discrete');
+    expect(suburban.nodes.filter((n) => n.type === 'depot')).toHaveLength(1);
+    expect(suburban.nodes.filter((n) => n.type === 'customer')).toHaveLength(18);
+
+    expect(industrial.id).toBe('industrial_clusters');
+    expect(industrial.nodes.filter((n) => n.type === 'depot')).toHaveLength(1);
+    expect(industrial.nodes.filter((n) => n.type === 'customer')).toHaveLength(36);
+
+    for (const scenario of PRESET_SCENARIOS) {
+      for (const node of scenario.nodes) {
+        expect(node.x).toBeGreaterThanOrEqual(0);
+        expect(node.x).toBeLessThanOrEqual(1000);
+        expect(node.y).toBeGreaterThanOrEqual(0);
+        expect(node.y).toBeLessThanOrEqual(1000);
+        if (node.type === 'depot') {
+          expect(node.demand).toBe(0);
+        } else {
+          expect(node.demand).toBeGreaterThan(0);
+        }
+      }
+    }
+  });
+
+  it('industrial_clusters demonstrates Clarke-Wright + 2-Opt improvement over Nearest Neighbor', () => {
+    const industrial = PRESET_SCENARIOS[2];
+    const nn = solveNearestNeighbor(industrial.nodes, industrial.config);
+    const cw = solveClarkeWright2Opt(industrial.nodes, industrial.config);
+
+    expect(cw.unassignedNodeIds).toEqual([]);
+    expect(cw.metrics.totalDistance).toBeLessThanOrEqual(nn.metrics.totalDistance);
+  });
+
+  it('generateRandomScenario generates 15~50 customers with clamping', () => {
+    const low = generateRandomScenario(5);
+    expect(low.nodes.filter((n) => n.type === 'customer')).toHaveLength(15);
+
+    const mid = generateRandomScenario({ customerCount: 32, seed: 123 });
+    expect(mid.nodes.filter((n) => n.type === 'customer')).toHaveLength(32);
+
+    const high = generateRandomScenario(80);
+    expect(high.nodes.filter((n) => n.type === 'customer')).toHaveLength(50);
+  });
+});
+
+describe('Canvas Viewport Transform & Hit Testing', () => {
+  it('preserves 1:1 aspect ratio on rectangular viewports and round-trips coordinates', () => {
+    const vp = computeViewportTransform(1200, 680, 2, 28);
+    expect(vp.dpr).toBe(2);
+    expect(vp.scale).toBeCloseTo((680 - 56) / 1000, 6);
+
+    const pt = { x: 245.5, y: 780.2 };
+    const canvasPt = logicalToCanvas(pt.x, pt.y, vp);
+    const back = canvasToLogical(canvasPt.cx, canvasPt.cy, vp, true);
+
+    expect(back.x).toBeCloseTo(pt.x, 1);
+    expect(back.y).toBeCloseTo(pt.y, 1);
+  });
+
+  it('hits nodes and route segments accurately', () => {
+    const urban = PRESET_SCENARIOS[0];
+    const cw = solveClarkeWright2Opt(urban.nodes, urban.config);
+    const vp = computeViewportTransform(800, 800, 1, 28);
+    const nodeMap = new Map(urban.nodes.map((n) => [n.id, n]));
+
+    const depot = urban.nodes[0];
+    const depotCanvas = logicalToCanvas(depot.x, depot.y, vp);
+    expect(hitTestNode(depotCanvas.cx, depotCanvas.cy, urban.nodes, vp)?.id).toBe(
+      'depot',
+    );
+
+    const firstRoute = cw.routes[0];
+    const a = nodeMap.get(firstRoute.nodeIds[0])!;
+    const b = nodeMap.get(firstRoute.nodeIds[1])!;
+    const pa = logicalToCanvas(a.x, a.y, vp);
+    const pb = logicalToCanvas(b.x, b.y, vp);
+    const midHit = hitTestRoute(
+      (pa.cx + pb.cx) / 2,
+      (pa.cy + pb.cy) / 2,
+      cw.routes,
+      nodeMap,
+      vp,
+    );
+    expect(midHit?.vehicleIndex).toBe(firstRoute.vehicleIndex);
+  });
+});

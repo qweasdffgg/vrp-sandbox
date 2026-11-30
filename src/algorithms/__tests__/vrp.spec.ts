@@ -1,0 +1,330 @@
+import { describe, expect, it } from 'vitest';
+import type { VehicleConfig, VrpNode, VrpSolution } from '../../types/vrp';
+import {
+  buildDistanceMatrix,
+  calculateRouteCost,
+  calculateRouteDistanceKm,
+  euclideanDistance,
+} from '../distance';
+import { solveNearestNeighbor } from '../nearestNeighbor';
+import { solveClarkeWright2Opt, twoOptRoute } from '../clarkeWright2Opt';
+import { solveAndCompareVrp } from '../../workers/vrp.worker';
+
+/** 确定性伪随机数生成器（Mulberry32），确保随机用例可稳定复现 */
+function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function generateRandomVrpNodes(
+  customerCount: number,
+  seed?: number,
+): VrpNode[] {
+  const rand = seed !== undefined ? createSeededRng(seed) : Math.random;
+  const nodes: VrpNode[] = [
+    {
+      id: 'depot',
+      label: '中心配送仓',
+      type: 'depot',
+      x: 500,
+      y: 500,
+      demand: 0,
+    },
+  ];
+
+  for (let i = 1; i <= customerCount; i++) {
+    nodes.push({
+      id: `c${i}`,
+      label: `客户 ${i}`,
+      type: 'customer',
+      x: Math.round((40 + rand() * 920) * 100) / 100,
+      y: Math.round((40 + rand() * 920) * 100) / 100,
+      demand: 1 + Math.floor(rand() * 5),
+    });
+  }
+
+  return nodes;
+}
+
+function assertSolutionInvariants(
+  solution: VrpSolution,
+  nodes: VrpNode[],
+  config: VehicleConfig,
+) {
+  const depot = nodes.find((n) => n.type === 'depot');
+  const customers = nodes.filter((n) => n.type === 'customer');
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+
+  expect(solution.routes.length).toBe(solution.metrics.vehiclesUsed);
+  expect(solution.routes.length).toBeLessThanOrEqual(
+    Math.max(0, Math.floor(config.maxVehicles)),
+  );
+
+  const visitedCustomerIds: string[] = [];
+  const seenInRoutes = new Set<string>();
+
+  for (const route of solution.routes) {
+    expect(depot).toBeDefined();
+    expect(route.nodeIds.length).toBeGreaterThanOrEqual(3);
+    expect(route.nodeIds[0]).toBe(depot!.id);
+    expect(route.nodeIds[route.nodeIds.length - 1]).toBe(depot!.id);
+
+    // 1. 满载约束校验：任何车次不得超载
+    expect(route.totalLoad).toBeLessThanOrEqual(config.maxCapacity + 1e-6);
+    expect(route.loadRate).toBeGreaterThanOrEqual(0);
+    expect(route.loadRate).toBeLessThanOrEqual(1 + 1e-6);
+
+    const innerCustomerIds = route.nodeIds.slice(1, -1);
+    let expectedLoad = 0;
+    for (const cid of innerCustomerIds) {
+      const customer = nodeMap.get(cid);
+      expect(customer).toBeDefined();
+      expect(customer!.type).toBe('customer');
+      expect(seenInRoutes.has(cid)).toBe(false);
+      seenInRoutes.add(cid);
+      visitedCustomerIds.push(cid);
+      expectedLoad += customer!.demand;
+    }
+
+    expect(route.totalLoad).toBeCloseTo(expectedLoad, 4);
+  }
+
+  // 2. 客户点不重复不遗漏校验（已配送 ∪ 未分配 = 全部客户）
+  const unassignedSet = new Set(solution.unassignedNodeIds);
+  expect(unassignedSet.size).toBe(solution.unassignedNodeIds.length);
+
+  for (const uid of solution.unassignedNodeIds) {
+    expect(seenInRoutes.has(uid)).toBe(false);
+    const node = nodeMap.get(uid);
+    expect(node).toBeDefined();
+    expect(node!.type).toBe('customer');
+  }
+
+  const totalAccounted = new Set([...visitedCustomerIds, ...unassignedSet]);
+  expect(totalAccounted.size).toBe(customers.length);
+  for (const customer of customers) {
+    expect(totalAccounted.has(customer.id)).toBe(true);
+  }
+}
+
+describe('VRP Distance & Cost Utilities', () => {
+  it('computes symmetric Euclidean distance matrix and route cost accurately', () => {
+    const nodes: VrpNode[] = [
+      { id: 'depot', label: '仓库', type: 'depot', x: 0, y: 0, demand: 0 },
+      { id: 'c1', label: 'A', type: 'customer', x: 300, y: 400, demand: 2 },
+      { id: 'c2', label: 'B', type: 'customer', x: 300, y: 0, demand: 3 },
+    ];
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const matrix = buildDistanceMatrix(nodes, 0.05);
+
+    expect(euclideanDistance(nodes[0], nodes[1])).toBe(500);
+    expect(matrix.getRaw('depot', 'c1')).toBe(500);
+    expect(matrix.getRaw('c1', 'depot')).toBe(500);
+    expect(matrix.getKm('depot', 'c1')).toBeCloseTo(25, 6);
+
+    // 0->(300,400)->(300,0)->0: 500 + 400 + 300 = 1200 单位 = 60 km
+    const distKm = calculateRouteDistanceKm(
+      ['depot', 'c1', 'c2', 'depot'],
+      nodeMap,
+      0.05,
+      matrix,
+    );
+    expect(distKm).toBeCloseTo(60, 6);
+
+    const cost = calculateRouteCost(distKm, {
+      costPerKm: 4,
+      fixedCostPerVehicle: 150,
+    });
+    expect(cost).toBeCloseTo(390, 6);
+  });
+});
+
+describe('VRP Solvers Core Invariants & Boundary Cases', () => {
+  const baseConfig: VehicleConfig = {
+    maxCapacity: 15,
+    maxVehicles: 8,
+    distanceScale: 0.05,
+    costPerKm: 4.5,
+    fixedCostPerVehicle: 200,
+  };
+
+  it('enforces capacity and customer conservation across both solvers', () => {
+    const nodes = generateRandomVrpNodes(20, 42);
+    const nn = solveNearestNeighbor(nodes, baseConfig);
+    const cw = solveClarkeWright2Opt(nodes, baseConfig);
+
+    assertSolutionInvariants(nn, nodes, baseConfig);
+    assertSolutionInvariants(cw, nodes, baseConfig);
+    expect(nn.unassignedNodeIds).toEqual([]);
+    expect(cw.unassignedNodeIds).toEqual([]);
+  });
+
+  it('handles single-node overload (demand > maxCapacity) without infinite loop or silent drop', () => {
+    const nodes: VrpNode[] = [
+      { id: 'depot', label: '仓库', type: 'depot', x: 500, y: 500, demand: 0 },
+      { id: 'c1', label: '超载客户A', type: 'customer', x: 300, y: 300, demand: 25 },
+      { id: 'c2', label: '正常客户B', type: 'customer', x: 600, y: 500, demand: 5 },
+      { id: 'c3', label: '正常客户C', type: 'customer', x: 650, y: 550, demand: 6 },
+      { id: 'c4', label: '边界满载D', type: 'customer', x: 400, y: 650, demand: 15 },
+    ];
+
+    const nn = solveNearestNeighbor(nodes, baseConfig);
+    const cw = solveClarkeWright2Opt(nodes, baseConfig);
+
+    assertSolutionInvariants(nn, nodes, baseConfig);
+    assertSolutionInvariants(cw, nodes, baseConfig);
+
+    expect(nn.unassignedNodeIds).toEqual(['c1']);
+    expect(cw.unassignedNodeIds).toEqual(['c1']);
+  });
+
+  it('handles insufficient maxVehicles by capping routes and recording all unserved nodes in unassignedNodeIds', () => {
+    const nodes = generateRandomVrpNodes(18, 108);
+    const tightConfig: VehicleConfig = {
+      ...baseConfig,
+      maxCapacity: 10,
+      maxVehicles: 2,
+    };
+
+    const nn = solveNearestNeighbor(nodes, tightConfig);
+    const cw = solveClarkeWright2Opt(nodes, tightConfig);
+
+    assertSolutionInvariants(nn, nodes, tightConfig);
+    assertSolutionInvariants(cw, nodes, tightConfig);
+
+    expect(nn.routes.length).toBeLessThanOrEqual(2);
+    expect(cw.routes.length).toBeLessThanOrEqual(2);
+    expect(nn.unassignedNodeIds.length).toBeGreaterThan(0);
+    expect(cw.unassignedNodeIds.length).toBeGreaterThan(0);
+  });
+
+  it('terminates cleanly on zero-demand customers, missing depot, or zero capacity/vehicles', () => {
+    const zeroDemandNodes: VrpNode[] = [
+      { id: 'depot', label: '仓库', type: 'depot', x: 500, y: 500, demand: 0 },
+      { id: 'c1', label: '空单1', type: 'customer', x: 300, y: 300, demand: 0 },
+      { id: 'c2', label: '空单2', type: 'customer', x: 700, y: 700, demand: 0 },
+    ];
+    assertSolutionInvariants(
+      solveNearestNeighbor(zeroDemandNodes, baseConfig),
+      zeroDemandNodes,
+      baseConfig,
+    );
+    assertSolutionInvariants(
+      solveClarkeWright2Opt(zeroDemandNodes, baseConfig),
+      zeroDemandNodes,
+      baseConfig,
+    );
+
+    const noDepotNodes = zeroDemandNodes.filter((n) => n.type === 'customer');
+    const nnNoDepot = solveNearestNeighbor(noDepotNodes, baseConfig);
+    const cwNoDepot = solveClarkeWright2Opt(noDepotNodes, baseConfig);
+    expect(nnNoDepot.routes).toEqual([]);
+    expect(cwNoDepot.routes).toEqual([]);
+    expect(nnNoDepot.unassignedNodeIds).toEqual(['c1', 'c2']);
+    expect(cwNoDepot.unassignedNodeIds).toEqual(['c1', 'c2']);
+
+    const zeroCapConfig: VehicleConfig = { ...baseConfig, maxCapacity: 0 };
+    expect(
+      solveClarkeWright2Opt(zeroDemandNodes, zeroCapConfig).routes,
+    ).toEqual([]);
+    expect(
+      solveNearestNeighbor(zeroDemandNodes, { ...baseConfig, maxVehicles: 0 })
+        .unassignedNodeIds,
+    ).toEqual(['c1', 'c2']);
+  });
+
+  it('2-Opt eliminates self-crossing edges on a single route', () => {
+    const nodes: VrpNode[] = [
+      { id: 'depot', label: '仓库', type: 'depot', x: 500, y: 500, demand: 0 },
+      { id: 'c1', label: 'C1', type: 'customer', x: 250, y: 200, demand: 2 },
+      { id: 'c2', label: 'C2', type: 'customer', x: 750, y: 400, demand: 2 },
+      { id: 'c3', label: 'C3', type: 'customer', x: 250, y: 400, demand: 2 },
+      { id: 'c4', label: 'C4', type: 'customer', x: 750, y: 200, demand: 2 },
+    ];
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const matrix = buildDistanceMatrix(nodes, 0.05);
+
+    const crossed = ['c1', 'c2', 'c3', 'c4'];
+    const uncrossed = twoOptRoute(crossed, 'depot', matrix);
+
+    const beforeKm = calculateRouteDistanceKm(
+      ['depot', ...crossed, 'depot'],
+      nodeMap,
+      0.05,
+      matrix,
+    );
+    const afterKm = calculateRouteDistanceKm(
+      ['depot', ...uncrossed, 'depot'],
+      nodeMap,
+      0.05,
+      matrix,
+    );
+
+    expect(afterKm).toBeLessThan(beforeKm);
+  });
+});
+
+describe('30-Node Random Benchmark & Worker Comparison', () => {
+  const benchmarkConfig: VehicleConfig = {
+    maxCapacity: 20,
+    maxVehicles: 12,
+    distanceScale: 0.05,
+    costPerKm: 5,
+    fixedCostPerVehicle: 180,
+  };
+
+  it('clarke_wright_2opt achieves totalDistance <= nearest_neighbor on 30 random nodes', () => {
+    // 验证多组 30 节点随机种子，确保稳定性
+    for (const seed of [1, 7, 23, 99, 2026]) {
+      const nodes = generateRandomVrpNodes(30, seed);
+      const nn = solveNearestNeighbor(nodes, benchmarkConfig);
+      const cw = solveClarkeWright2Opt(nodes, benchmarkConfig);
+
+      assertSolutionInvariants(nn, nodes, benchmarkConfig);
+      assertSolutionInvariants(cw, nodes, benchmarkConfig);
+      expect(nn.unassignedNodeIds).toEqual([]);
+      expect(cw.unassignedNodeIds).toEqual([]);
+      expect(cw.metrics.totalDistance).toBeLessThanOrEqual(
+        nn.metrics.totalDistance + 1e-6,
+      );
+    }
+
+    // 额外测试实时随机生成的 30 个客户点
+    const liveRandomNodes = generateRandomVrpNodes(30);
+    const nnLive = solveNearestNeighbor(liveRandomNodes, benchmarkConfig);
+    const cwLive = solveClarkeWright2Opt(liveRandomNodes, benchmarkConfig);
+
+    assertSolutionInvariants(nnLive, liveRandomNodes, benchmarkConfig);
+    assertSolutionInvariants(cwLive, liveRandomNodes, benchmarkConfig);
+    expect(cwLive.metrics.totalDistance).toBeLessThanOrEqual(
+      nnLive.metrics.totalDistance + 1e-6,
+    );
+  });
+
+  it('solveAndCompareVrp computes both algorithms in concurrent and sequential modes', async () => {
+    const nodes = generateRandomVrpNodes(30, 555);
+
+    const concurrentRes = await solveAndCompareVrp(
+      nodes,
+      benchmarkConfig,
+      'concurrent',
+    );
+    const sequentialRes = await solveAndCompareVrp(
+      nodes,
+      benchmarkConfig,
+      'sequential',
+    );
+
+    expect(concurrentRes.nearestNeighbor.algorithm).toBe('nearest_neighbor');
+    expect(concurrentRes.clarkeWright2Opt.algorithm).toBe('clarke_wright_2opt');
+    expect(concurrentRes.comparison.distanceSaved).toBeGreaterThanOrEqual(0);
+    expect(concurrentRes.solutions.clarke_wright_2opt.metrics.totalDistance).toBe(
+      sequentialRes.solutions.clarke_wright_2opt.metrics.totalDistance,
+    );
+  });
+});
