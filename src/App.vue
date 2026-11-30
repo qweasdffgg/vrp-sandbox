@@ -9,6 +9,7 @@ import {
 import {
   BarChart3,
   BookOpen,
+  Compass,
   Cpu,
   Pause,
   Play,
@@ -20,7 +21,9 @@ import { solveClarkeWright2Opt } from './algorithms/clarkeWright2Opt';
 import { solveNearestNeighbor } from './algorithms/nearestNeighbor';
 import AlgorithmModal from './components/AlgorithmModal.vue';
 import ControlPanel from './components/ControlPanel.vue';
+import InsightBanner from './components/InsightBanner.vue';
 import KpiDashboard from './components/KpiDashboard.vue';
+import OnboardingTour from './components/OnboardingTour.vue';
 import RouteTable from './components/RouteTable.vue';
 import VrpCanvas from './components/VrpCanvas.vue';
 import {
@@ -30,10 +33,19 @@ import {
 import type { VehicleConfig, VrpNode, VrpSolution } from './types/vrp';
 import type { CanvasViewMode } from './utils/export';
 import {
+  cloneSnapshot,
+  hasPositionChanged,
+  popHistory,
+  pushHistory,
+  type SandboxSnapshot,
+} from './utils/history';
+import {
   solveAndCompareVrp,
   type VrpWorkerRequest,
   type VrpWorkerResponse,
 } from './workers/vrp.worker';
+
+const ONBOARDING_STORAGE_KEY = 'vrp_sandbox_onboarding_seen_v1';
 
 // 默认载入场景 3：多聚类工业园区配送
 const DEFAULT_SCENARIO = PRESET_SCENARIOS[2];
@@ -67,6 +79,17 @@ const animating = ref<boolean>(false);
 const animationSpeed = ref<number>(1);
 const mobileTab = ref<'controls' | 'kpi' | 'table'>('controls');
 const showAlgorithmModal = ref<boolean>(false);
+const showOnboarding = ref<boolean>(false);
+
+// 20 步撤销历史栈
+const historyStack = ref<SandboxSnapshot[]>([]);
+let dragStartState: {
+  snapshot: SandboxSnapshot;
+  id: string;
+  x: number;
+  y: number;
+} | null = null;
+let lastEditBurstTime = 0;
 
 const canvasDesktopRef = ref<InstanceType<typeof VrpCanvas> | null>(null);
 const canvasMobileRef = ref<InstanceType<typeof VrpCanvas> | null>(null);
@@ -89,6 +112,76 @@ const activeBaselineOverlay = computed<VrpSolution | null>(() =>
   viewMode.value === 'compare' ? baselineSolution.value : null,
 );
 
+function captureSnapshot(): SandboxSnapshot {
+  return cloneSnapshot({
+    nodes: cloneNodes(nodes.value),
+    config: cloneConfig(config.value),
+    activeScenarioId: activeScenarioId.value,
+    activeScenarioName: activeScenarioName.value,
+  });
+}
+
+function recordUndoSnapshot(snapshot = captureSnapshot()) {
+  historyStack.value = pushHistory(historyStack.value, snapshot);
+}
+
+function recordBurstSnapshot() {
+  const now = Date.now();
+  if (now - lastEditBurstTime > 450) {
+    recordUndoSnapshot();
+  }
+  lastEditBurstTime = now;
+}
+
+function applySnapshot(snapshot: SandboxSnapshot) {
+  activeScenarioId.value = snapshot.activeScenarioId;
+  activeScenarioName.value = snapshot.activeScenarioName;
+  nodes.value = cloneNodes(snapshot.nodes);
+  config.value = cloneConfig(snapshot.config);
+  if (
+    selectedNodeId.value &&
+    !nodes.value.some((n) => n.id === selectedNodeId.value)
+  ) {
+    selectedNodeId.value = null;
+  }
+  selectedVehicleIndex.value = null;
+}
+
+function handleUndo() {
+  const { nextStack, restored } = popHistory(historyStack.value);
+  if (!restored) return;
+  historyStack.value = nextStack;
+  lastEditBurstTime = 0;
+  applySnapshot(restored);
+  scheduleSolve(true);
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+function handleGlobalKeydown(event: KeyboardEvent) {
+  const isUndoKey =
+    (event.ctrlKey || event.metaKey) &&
+    !event.shiftKey &&
+    !event.altKey &&
+    event.key.toLowerCase() === 'z';
+  if (!isUndoKey) return;
+  if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) {
+    return;
+  }
+  if (historyStack.value.length === 0) return;
+  event.preventDefault();
+  handleUndo();
+}
+
 function dispatchWorkerSolve() {
   const reqId = ++latestRequestId;
   const plainNodes = cloneNodes(nodes.value);
@@ -106,7 +199,6 @@ function dispatchWorkerSolve() {
     return;
   }
 
-  // 测试或无 Worker 环境回退
   solveAndCompareVrp(plainNodes, plainConfig, 'concurrent')
     .then((res) => {
       if (reqId !== latestRequestId) return;
@@ -141,6 +233,16 @@ function scheduleSolve(immediate = false) {
 }
 
 onMounted(() => {
+  try {
+    if (localStorage.getItem(ONBOARDING_STORAGE_KEY) !== '1') {
+      showOnboarding.value = true;
+    }
+  } catch {
+    showOnboarding.value = false;
+  }
+
+  window.addEventListener('keydown', handleGlobalKeydown);
+
   if (typeof Worker !== 'undefined') {
     vrpWorker = new Worker(
       new URL('./workers/vrp.worker.ts', import.meta.url),
@@ -166,6 +268,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleGlobalKeydown);
   if (solveDebounceTimer !== null) {
     clearTimeout(solveDebounceTimer);
   }
@@ -173,9 +276,19 @@ onBeforeUnmount(() => {
   vrpWorker = null;
 });
 
+function handleDismissOnboarding() {
+  showOnboarding.value = false;
+  try {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+  } catch {
+    // 忽略隐私模式存储异常
+  }
+}
+
 function handleSelectScenario(id: string) {
   const preset = PRESET_SCENARIOS.find((p) => p.id === id);
   if (!preset) return;
+  recordUndoSnapshot();
   activeScenarioId.value = preset.id;
   activeScenarioName.value = preset.name;
   nodes.value = cloneNodes(preset.nodes);
@@ -186,6 +299,7 @@ function handleSelectScenario(id: string) {
 }
 
 function handleGenerateRandom(customerCount: number) {
+  recordUndoSnapshot();
   const generated = generateRandomScenario(customerCount);
   activeScenarioId.value = generated.id;
   activeScenarioName.value = generated.name;
@@ -204,11 +318,13 @@ function handleResetScenario() {
 }
 
 function handleUpdateConfig(nextConfig: VehicleConfig) {
+  recordBurstSnapshot();
   config.value = nextConfig;
   scheduleSolve(false);
 }
 
 function handleAddNode(payload: { x: number; y: number; demand: number }) {
+  recordUndoSnapshot();
   let maxNum = 0;
   for (const n of nodes.value) {
     const match = /^c(\d+)$/i.exec(n.id);
@@ -230,6 +346,15 @@ function handleAddNode(payload: { x: number; y: number; demand: number }) {
   scheduleSolve(false);
 }
 
+function handleNodeDragStart(payload: { id: string; x: number; y: number }) {
+  dragStartState = {
+    snapshot: captureSnapshot(),
+    id: payload.id,
+    x: payload.x,
+    y: payload.y,
+  };
+}
+
 function handleUpdateNodePosition(payload: { id: string; x: number; y: number }) {
   nodes.value = nodes.value.map((n) =>
     n.id === payload.id ? { ...n, x: payload.x, y: payload.y } : n,
@@ -237,11 +362,23 @@ function handleUpdateNodePosition(payload: { id: string; x: number; y: number })
   scheduleSolve(false);
 }
 
+function handleNodeDragEnd(payload: { id: string; x: number; y: number }) {
+  if (
+    dragStartState &&
+    dragStartState.id === payload.id &&
+    hasPositionChanged(dragStartState, payload)
+  ) {
+    recordUndoSnapshot(dragStartState.snapshot);
+  }
+  dragStartState = null;
+}
+
 function handleUpdateNode(payload: {
   id: string;
   label?: string;
   demand?: number;
 }) {
+  recordBurstSnapshot();
   nodes.value = nodes.value.map((n) => {
     if (n.id !== payload.id) return n;
     return {
@@ -259,6 +396,7 @@ function handleUpdateNode(payload: {
 }
 
 function handleDeleteNode(id: string) {
+  recordUndoSnapshot();
   nodes.value = nodes.value.filter(
     (n) => !(n.id === id && n.type !== 'depot'),
   );
@@ -284,6 +422,7 @@ function handleImportScenario(payload: {
   config?: Partial<VehicleConfig>;
   name?: string;
 }) {
+  recordUndoSnapshot();
   activeScenarioId.value = 'custom';
   activeScenarioName.value = payload.name ?? '导入算例';
   nodes.value = cloneNodes(payload.nodes);
@@ -331,19 +470,50 @@ function handleImportScenario(payload: {
                 isComputing ? 'animate-spin text-indigo-600' : 'text-emerald-600',
               ]"
             />
-            <span>
+            <span class="sm:hidden">
+              {{ isComputing ? '...' : `${workerComputeTimeMs.toFixed(1)}ms` }}
+            </span>
+            <span class="hidden sm:inline">
               {{ isComputing ? '计算中...' : `Worker ${workerComputeTimeMs.toFixed(1)} ms` }}
             </span>
           </span>
 
           <button
             type="button"
+            title="新手引导"
+            aria-label="新手引导"
+            @click="showOnboarding = true"
+            class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 sm:px-2.5 sm:text-xs"
+          >
+            <Compass class="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+            <span class="hidden md:inline">新手引导</span>
+          </button>
+
+          <button
+            type="button"
             @click="showAlgorithmModal = true"
-            class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100 sm:gap-1.5 sm:px-3 sm:text-xs"
+            class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100 sm:gap-1.5 sm:px-3 sm:text-xs"
           >
             <BookOpen class="h-3.5 w-3.5 shrink-0" />
             <span>算法说明</span>
           </button>
+
+          <a
+            href="https://github.com/qweasdffgg/vrp-sandbox"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="GitHub 源码仓库"
+            aria-label="查看 GitHub 源码"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+          >
+            <svg class="h-4 w-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill-rule="evenodd"
+                clip-rule="evenodd"
+                d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
+              />
+            </svg>
+          </a>
         </div>
       </div>
     </header>
@@ -379,9 +549,19 @@ function handleImportScenario(payload: {
       <!-- 右侧主工作区：中间画布 + 右侧 KPI 看板 + 下方派车调度表 -->
       <main class="min-w-0 flex-1 space-y-4">
         <div class="grid grid-cols-12 gap-4">
-          <!-- 中间主画布 -->
-          <div class="col-span-12 xl:col-span-7">
-            <div class="h-[520px] xl:h-[580px]">
+          <!-- 中间核心结论条 + 主画布 -->
+          <div class="col-span-12 space-y-2.5 xl:col-span-7">
+            <InsightBanner
+              :baseline-solution="baselineSolution"
+              :optimized-solution="optimizedSolution"
+              :unassigned-count="activeCanvasSolution.unassignedNodeIds.length"
+              :can-undo="historyStack.length > 0"
+              :undo-count="historyStack.length"
+              @undo="handleUndo"
+              @restore-scenario="handleResetScenario"
+            />
+
+            <div class="h-[520px] xl:h-[560px]">
               <VrpCanvas
                 ref="canvasDesktopRef"
                 :nodes="nodes"
@@ -395,7 +575,9 @@ function handleImportScenario(payload: {
                 :distance-scale="config.distanceScale"
                 :max-capacity="config.maxCapacity"
                 @add-node="handleAddNode"
+                @node-drag-start="handleNodeDragStart"
                 @update-node-position="handleUpdateNodePosition"
+                @node-drag-end="handleNodeDragEnd"
                 @select-node="selectedNodeId = $event?.id ?? null"
                 @select-route="selectedVehicleIndex = $event"
               />
@@ -430,8 +612,18 @@ function handleImportScenario(payload: {
     <!-- 移动端布局 (< lg，适配 390px 宽屏：顶部固定画布 + 下方标签页) -->
     <div class="flex flex-col lg:hidden">
       <!-- 顶部固定画布区域 -->
-      <div class="sticky top-[57px] z-20 border-b border-slate-200 bg-slate-100 px-3 pt-2.5 pb-2">
-        <div class="h-[290px] sm:h-[360px]">
+      <div class="sticky top-[53px] z-20 space-y-2 border-b border-slate-200 bg-slate-100 px-3 pt-2 pb-2">
+        <InsightBanner
+          :baseline-solution="baselineSolution"
+          :optimized-solution="optimizedSolution"
+          :unassigned-count="activeCanvasSolution.unassignedNodeIds.length"
+          :can-undo="historyStack.length > 0"
+          :undo-count="historyStack.length"
+          @undo="handleUndo"
+          @restore-scenario="handleResetScenario"
+        />
+
+        <div class="h-[265px] sm:h-[340px]">
           <VrpCanvas
             ref="canvasMobileRef"
             :nodes="nodes"
@@ -445,14 +637,16 @@ function handleImportScenario(payload: {
             :distance-scale="config.distanceScale"
             :max-capacity="config.maxCapacity"
             @add-node="handleAddNode"
+            @node-drag-start="handleNodeDragStart"
             @update-node-position="handleUpdateNodePosition"
+            @node-drag-end="handleNodeDragEnd"
             @select-node="selectedNodeId = $event?.id ?? null"
             @select-route="selectedVehicleIndex = $event"
           />
         </div>
 
         <!-- 移动端快捷视图与播放条 -->
-        <div class="mt-2 flex items-center justify-between gap-2">
+        <div class="flex items-center justify-between gap-2">
           <div class="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
             <button
               v-for="mode in (
@@ -587,6 +781,13 @@ function handleImportScenario(payload: {
         />
       </div>
     </div>
+
+    <!-- 新手引导卡片 -->
+    <OnboardingTour
+      :open="showOnboarding"
+      @close="handleDismissOnboarding"
+      @complete="handleDismissOnboarding"
+    />
 
     <!-- 算法说明弹窗 -->
     <AlgorithmModal

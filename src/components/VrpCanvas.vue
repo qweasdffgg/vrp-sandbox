@@ -45,6 +45,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'add-node', payload: { x: number; y: number; demand: number }): void;
+  (e: 'node-drag-start', payload: { id: string; x: number; y: number }): void;
   (e: 'update-node-position', payload: { id: string; x: number; y: number }): void;
   (e: 'node-drag-end', payload: { id: string; x: number; y: number }): void;
   (e: 'update:nodes', nodes: VrpNode[]): void;
@@ -59,6 +60,7 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 
 let renderer: VrpCanvasRenderer | null = null;
 let resizeObserver: ResizeObserver | null = null;
+let dprMediaQuery: MediaQueryList | null = null;
 
 // 指针拖拽与悬停状态
 const activePointerId = ref<number | null>(null);
@@ -109,17 +111,33 @@ function getCanvasCoords(event: PointerEvent): { cx: number; cy: number } {
 }
 
 function syncCanvasSize() {
-  const container = containerRef.value;
-  if (!container || !renderer) return;
-  const rect = container.getBoundingClientRect();
-  const width = Math.max(1, rect.width);
-  const height = Math.max(1, rect.height);
+  const canvas = canvasRef.value;
+  if (!canvas || !renderer) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const width = rect.width;
+  const height = rect.height;
   containerSize.value = { width, height };
   renderer.syncResolution(
     width,
     height,
     typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
   );
+}
+
+function bindDprListener() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return;
+  }
+  dprMediaQuery?.removeEventListener?.('change', handleDprChange);
+  const dpr = window.devicePixelRatio || 1;
+  dprMediaQuery = window.matchMedia(`(resolution: ${dpr}dppx)`);
+  dprMediaQuery.addEventListener?.('change', handleDprChange);
+}
+
+function handleDprChange() {
+  syncCanvasSize();
+  bindDprListener();
 }
 
 function syncRendererState() {
@@ -183,8 +201,16 @@ function handlePointerMove(event: PointerEvent) {
         cx - pointerDownPos.value.cx,
         cy - pointerDownPos.value.cy,
       );
-      if (movedDist > 4) {
+      if (movedDist > 4 && !hasDragged.value) {
         hasDragged.value = true;
+        const startNode = nodeMap.value.get(draggingNodeId.value);
+        if (startNode) {
+          emit('node-drag-start', {
+            id: startNode.id,
+            x: startNode.x,
+            y: startNode.y,
+          });
+        }
       }
     }
 
@@ -361,6 +387,7 @@ onMounted(() => {
   }
 
   syncCanvasSize();
+  bindDprListener();
 
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => {
@@ -373,6 +400,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', syncCanvasSize);
+  dprMediaQuery?.removeEventListener?.('change', handleDprChange);
+  dprMediaQuery = null;
   resizeObserver?.disconnect();
   renderer?.destroy();
   renderer = null;

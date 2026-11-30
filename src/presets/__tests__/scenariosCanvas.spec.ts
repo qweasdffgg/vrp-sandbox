@@ -107,4 +107,23 @@ describe('Canvas Viewport Transform & Hit Testing', () => {
     );
     expect(midHit?.vehicleIndex).toBe(firstRoute.vehicleIndex);
   });
+
+  it('keeps CSS pointer coordinate mapping invariant across HiDPI (dpr = 1, 2, 3)', () => {
+    const vp1 = computeViewportTransform(596.7, 578.7, 1, 28);
+    const vp2 = computeViewportTransform(596.7, 578.7, 2, 28);
+    const vp3 = computeViewportTransform(596.7, 578.7, 3, 28);
+
+    expect(vp1.scale).toBeCloseTo(vp2.scale, 8);
+    expect(vp2.scale).toBeCloseTo(vp3.scale, 8);
+    expect(vp1.offsetX).toBeCloseTo(vp3.offsetX, 8);
+
+    const p1 = logicalToCanvas(312.4, 688.9, vp1);
+    const p3 = logicalToCanvas(312.4, 688.9, vp3);
+    expect(p1.cx).toBeCloseTo(p3.cx, 6);
+    expect(p1.cy).toBeCloseTo(p3.cy, 6);
+
+    const back3 = canvasToLogical(p3.cx, p3.cy, vp3, true);
+    expect(back3.x).toBeCloseTo(312.4, 1);
+    expect(back3.y).toBeCloseTo(688.9, 1);
+  });
 });
