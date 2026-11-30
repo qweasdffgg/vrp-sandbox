@@ -15,13 +15,24 @@ import {
   parseScenarioJson,
 } from '../utils/export';
 
-const props = defineProps<{
-  solution: VrpSolution;
-  nodes: readonly VrpNode[];
-  config: VehicleConfig;
-  scenarioName: string;
-  selectedVehicleIndex?: number | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    solution: VrpSolution;
+    nodes: readonly VrpNode[];
+    config: VehicleConfig;
+    scenarioName: string;
+    selectedVehicleIndex?: number | null;
+    optimizationShortLabel?: string;
+  }>(),
+  {
+    selectedVehicleIndex: null,
+    optimizationShortLabel: 'CW + 跨路径增强',
+  },
+);
+
+const customerCount = computed(
+  () => props.nodes.filter((n) => n.type === 'customer').length,
+);
 
 const emit = defineEmits<{
   (e: 'select-route', vehicleIndex: number | null): void;
@@ -122,7 +133,7 @@ function handleJsonFileSelected(event: Event) {
               : 'bg-slate-100 text-slate-700',
           ]"
         >
-          {{ isOptimized ? '优化方案 (CW+2-Opt)' : '基准方案 (最近邻)' }}
+          {{ isOptimized ? `优化方案 (${optimizationShortLabel})` : '基准方案 (最近邻)' }}
         </span>
       </div>
 
@@ -186,6 +197,14 @@ function handleJsonFileSelected(event: Event) {
       </button>
     </div>
 
+    <!-- 移动端横向滑动提示 -->
+    <div
+      v-if="solution.routes.length > 0"
+      class="flex items-center justify-center border-b border-slate-100 bg-slate-50/70 px-3 py-1 text-[10px] text-slate-400 sm:hidden"
+    >
+      ← 左右滑动查看完整路径、里程与成本 →
+    </div>
+
     <!-- 明细表格 -->
     <div class="overflow-x-auto">
       <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
@@ -201,7 +220,11 @@ function handleJsonFileSelected(event: Event) {
         <tbody class="divide-y divide-slate-100 bg-white">
           <tr v-if="solution.routes.length === 0">
             <td colspan="5" class="px-4 py-8 text-center text-slate-400">
-              当前约束条件下暂无可行派车路线
+              {{
+                customerCount === 0
+                  ? '当前画布暂无客户节点，单击画布空白处可新增客户'
+                  : '当前约束条件下暂无可行派车路线'
+              }}
             </td>
           </tr>
 

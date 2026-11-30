@@ -170,6 +170,13 @@ onBeforeUnmount(() => {
                   对合并后的每条路线枚举任意两段不相邻边，若将中间子路径反转后总边长严格缩短（即 <code class="font-mono text-[11px]">d(a-1, b) + d(a, b+1) &lt; d(a-1, a) + d(b, b+1)</code>），则立即反转该段路径顺序，直至消除全部“8 字形”自交叉。
                 </p>
               </div>
+
+              <div class="border-t border-indigo-100 pt-2">
+                <p class="font-semibold text-slate-800">③ 跨路径 1-0 Relocate + 1-1 Swap 局部搜索（跨车调整边界）：</p>
+                <p class="mt-1 text-slate-600">
+                  针对 CW 贪心合并可能导致的车次划分次优问题，在满足单车限重的前提下迭代执行 <strong>单客户跨车迁移（1-0 Relocate，含腾空整车省出车费）</strong> 与 <strong>双车客户互换（1-1 Swap）</strong> 并复算 2-Opt；支持切换「仅 CW / CW+2-Opt / 跨路径增强」三档优化深度。
+                </p>
+              </div>
             </div>
           </section>
 
@@ -181,10 +188,10 @@ onBeforeUnmount(() => {
             </h3>
             <ul class="mt-1.5 list-disc space-y-1 pl-4 text-slate-700">
               <li>
-                <strong>单点超载（Overload）：</strong> 单个客户需求量大于单车最大载重，属于硬约束冲突；需调高单车限重或拆分订单，并在未分配告警区归入「单点超载」。
+                <strong>单点超载（Overload）：</strong> 单个客户需求量大于单车最大载重，属于硬约束冲突；需调高单车限重或拆分订单，并在未分配告警区归入「单点超载」，画布上以<strong>深红实线圈 + <code class="font-mono text-[10px]">!</code> 角标</strong>标出。
               </li>
               <li>
-                <strong>运力不足（Fleet Limit）：</strong> 单点未超载，但受限于可用车辆上限或剩余装载空间无法纳入车队；需增加可用车辆数或调高单车限重，并在告警区归入「车数 / 总运力不足」，画布同步以<strong>红色虚线圈</strong>高亮。
+                <strong>运力不足（Fleet Limit）：</strong> 单点未超载，但受限于可用车辆上限或剩余装载空间无法纳入车队；需增加可用车辆数或调高单车限重，并在告警区归入「车数 / 总运力不足」，画布上以<strong>琥珀色虚线圈</strong>区分标注。
               </li>
               <li>
                 <strong>KPI 同口径可比性校验：</strong> 遵循“先看覆盖率，再看成本”原则——仅当两方案均完成 100% 配送，或未分配客户集合完全一致时，才计算并展示「里程节省%」与「成本节省%」；若服务对象不同，自动隐藏节省比例并标注“部分配送 / 服务对象不同，暂不可直接对比节省率”。

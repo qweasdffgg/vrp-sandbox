@@ -10,7 +10,11 @@ import {
 } from '../distance';
 import { PRESET_SCENARIOS } from '../../presets/scenarios';
 import { solveNearestNeighbor } from '../nearestNeighbor';
-import { solveClarkeWright2Opt, twoOptRoute } from '../clarkeWright2Opt';
+import {
+  improveRoutesInterRoute,
+  solveClarkeWright2Opt,
+  twoOptRoute,
+} from '../clarkeWright2Opt';
 import { solveAndCompareVrp } from '../../workers/vrp.worker';
 
 /** 确定性伪随机数生成器（Mulberry32），确保随机用例可稳定复现 */
@@ -374,5 +378,88 @@ describe('30-Node Random Benchmark & Worker Comparison', () => {
     expect(concurrentRes.solutions.clarke_wright_2opt.metrics.totalDistance).toBe(
       sequentialRes.solutions.clarke_wright_2opt.metrics.totalDistance,
     );
+  });
+
+  it('enforces cost monotonicity across cw_only >= cw_2opt >= cw_2opt_ls optimization levels', () => {
+    for (const preset of PRESET_SCENARIOS) {
+      const cwOnly = solveClarkeWright2Opt(preset.nodes, preset.config, {
+        level: 'cw_only',
+      });
+      const cw2Opt = solveClarkeWright2Opt(preset.nodes, preset.config, {
+        level: 'cw_2opt',
+      });
+      const cwLs = solveClarkeWright2Opt(preset.nodes, preset.config, {
+        level: 'cw_2opt_ls',
+      });
+
+      assertSolutionInvariants(cwOnly, preset.nodes, preset.config);
+      assertSolutionInvariants(cw2Opt, preset.nodes, preset.config);
+      assertSolutionInvariants(cwLs, preset.nodes, preset.config);
+
+      expect(cwOnly.optimizationLevel).toBe('cw_only');
+      expect(cw2Opt.optimizationLevel).toBe('cw_2opt');
+      expect(cwLs.optimizationLevel).toBe('cw_2opt_ls');
+
+      if (cwOnly.servedCount === cw2Opt.servedCount) {
+        expect(cw2Opt.metrics.totalCost).toBeLessThanOrEqual(
+          cwOnly.metrics.totalCost + 1e-6,
+        );
+      }
+      if (cw2Opt.servedCount === cwLs.servedCount) {
+        expect(cwLs.metrics.totalCost).toBeLessThanOrEqual(
+          cw2Opt.metrics.totalCost + 1e-6,
+        );
+      }
+    }
+  });
+
+  it('improveRoutesInterRoute strictly improves cross-route allocation via Relocate and Swap', () => {
+    const nodes: VrpNode[] = [
+      { id: 'depot', label: '仓库', type: 'depot', x: 500, y: 500, demand: 0 },
+      // East cluster
+      { id: 'e1', label: 'E1', type: 'customer', x: 800, y: 500, demand: 5 },
+      { id: 'e2', label: 'E2', type: 'customer', x: 850, y: 520, demand: 4 },
+      // West cluster
+      { id: 'w1', label: 'W1', type: 'customer', x: 200, y: 500, demand: 5 },
+      { id: 'w2', label: 'W2', type: 'customer', x: 150, y: 520, demand: 4 },
+    ];
+    const cfg: VehicleConfig = {
+      maxCapacity: 10,
+      maxVehicles: 4,
+      distanceScale: 0.05,
+      costPerKm: 5,
+      fixedCostPerVehicle: 200,
+    };
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const matrix = buildDistanceMatrix(nodes, cfg.distanceScale);
+
+    // Intentionally crossed assignment: Route 1 = [e1, w2], Route 2 = [w1, e2]
+    const suboptimalRoutes = [
+      ['e1', 'w2'],
+      ['w1', 'e2'],
+    ];
+    const improved = improveRoutesInterRoute(
+      suboptimalRoutes,
+      'depot',
+      cfg,
+      nodeMap,
+      matrix,
+    );
+
+    const beforeKm =
+      calculateRouteDistanceKm(['depot', ...suboptimalRoutes[0], 'depot'], nodeMap, cfg.distanceScale, matrix) +
+      calculateRouteDistanceKm(['depot', ...suboptimalRoutes[1], 'depot'], nodeMap, cfg.distanceScale, matrix);
+    const afterKm = improved.reduce(
+      (sum, r) =>
+        sum +
+        calculateRouteDistanceKm(['depot', ...r, 'depot'], nodeMap, cfg.distanceScale, matrix),
+      0,
+    );
+
+    expect(improved).toHaveLength(2);
+    expect(afterKm).toBeLessThan(beforeKm);
+    // East customers together, West customers together
+    const sortedGroups = improved.map((r) => [...r].sort().join(',')).sort();
+    expect(sortedGroups).toEqual(['e1,e2', 'w1,w2']);
   });
 });

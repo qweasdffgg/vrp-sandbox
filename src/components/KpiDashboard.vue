@@ -22,6 +22,7 @@ import {
 } from 'lucide-vue-next';
 import { evaluateSolutionComparison } from '../algorithms/distance';
 import type { VehicleConfig, VrpSolution } from '../types/vrp';
+import type { CanvasViewMode } from '../utils/export';
 
 echarts.use([
   BarChart,
@@ -32,12 +33,21 @@ echarts.use([
   CanvasRenderer,
 ]);
 
-const props = defineProps<{
-  baselineSolution: VrpSolution;
-  optimizedSolution: VrpSolution;
-  config: VehicleConfig;
-  selectedVehicleIndex?: number | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    baselineSolution: VrpSolution;
+    optimizedSolution: VrpSolution;
+    config: VehicleConfig;
+    selectedVehicleIndex?: number | null;
+    viewMode?: CanvasViewMode;
+    optimizationShortLabel?: string;
+  }>(),
+  {
+    selectedVehicleIndex: null,
+    viewMode: 'compare',
+    optimizationShortLabel: 'CW+跨路径',
+  },
+);
 
 const emit = defineEmits<{
   (e: 'select-route', vehicleIndex: number | null): void;
@@ -58,6 +68,14 @@ const comparison = computed(() =>
 );
 
 const loadRateDiffPct = computed(() => comparison.value.loadRateDiff * 100);
+
+const loadChartSolution = computed(() =>
+  props.viewMode === 'baseline'
+    ? props.baselineSolution
+    : props.optimizedSolution,
+);
+
+const isBaselineLoadView = computed(() => props.viewMode === 'baseline');
 
 function renderCompareChart() {
   if (!compareChart) return;
@@ -84,10 +102,10 @@ function renderCompareChart() {
     },
     xAxis: {
       type: 'category',
-      data: ['基准(最近邻)', '优化(CW+2-Opt)'],
+      data: ['基准(最近邻)', `优化(${props.optimizationShortLabel})`],
       axisLabel: {
         interval: 0,
-        fontSize: 10.5,
+        fontSize: 10,
         color: '#334155',
         fontWeight: 600,
       },
@@ -151,7 +169,7 @@ function renderCompareChart() {
 
 function renderLoadChart() {
   if (!loadChart) return;
-  const routes = props.optimizedSolution.routes;
+  const routes = loadChartSolution.value.routes;
   const labels = routes.map((r) => `V${r.vehicleIndex + 1}`);
 
   loadChart.setOption({
@@ -217,6 +235,7 @@ function renderLoadChart() {
         type: 'bar',
         yAxisIndex: 0,
         barMaxWidth: 24,
+        color: '#3b82f6',
         data: routes.map((r) => ({
           value: Number(r.totalLoad.toFixed(2)),
           itemStyle: {
@@ -235,10 +254,11 @@ function renderLoadChart() {
           silent: true,
           lineStyle: { color: '#f43f5e', type: 'dashed', width: 1.4 },
           label: {
-            position: 'insideEndTop',
-            distance: 2,
+            position: 'insideStartTop',
+            distance: 4,
             formatter: `限重 ${props.config.maxCapacity}`,
             fontSize: 10,
+            fontWeight: 600,
             color: '#e11d48',
           },
           data: [{ yAxis: props.config.maxCapacity }],
@@ -249,7 +269,8 @@ function renderLoadChart() {
         type: 'bar',
         yAxisIndex: 1,
         barMaxWidth: 16,
-        itemStyle: { color: '#6366f1', borderRadius: [4, 4, 0, 0], opacity: 0.78 },
+        color: '#8b5cf6',
+        itemStyle: { color: '#8b5cf6', borderRadius: [4, 4, 0, 0], opacity: 0.78 },
         data: routes.map((r) => Number((r.loadRate * 100).toFixed(1))),
       },
     ],
@@ -279,7 +300,7 @@ function syncAndRenderCharts() {
       loadChart = echarts.init(loadChartEl.value);
       loadChart.on('click', (params) => {
         if (typeof params.dataIndex === 'number') {
-          const route = props.optimizedSolution.routes[params.dataIndex];
+          const route = loadChartSolution.value.routes[params.dataIndex];
           if (route) {
             emit(
               'select-route',
@@ -325,6 +346,8 @@ watch(
     props.optimizedSolution,
     props.config,
     props.selectedVehicleIndex,
+    props.viewMode,
+    props.optimizationShortLabel,
   ],
   () => {
     syncAndRenderCharts();
@@ -365,9 +388,11 @@ watch(
       <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
         <!-- 优化方案覆盖率 -->
         <div class="rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 text-[11px]">
-          <div class="flex items-center justify-between gap-1.5">
-            <span class="font-semibold text-indigo-700">优化 (CW+2-Opt)</span>
-            <span class="font-bold tabular-nums text-slate-800">
+          <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <span class="whitespace-nowrap font-semibold text-indigo-700">
+              优化 ({{ optimizationShortLabel }})
+            </span>
+            <span class="whitespace-nowrap font-bold tabular-nums text-slate-800">
               已服务：{{ optimizedSolution.servedCount }} / {{ optimizedSolution.totalCount }} 个客户
             </span>
           </div>
@@ -407,9 +432,9 @@ watch(
 
         <!-- 基准方案覆盖率 -->
         <div class="rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 text-[11px]">
-          <div class="flex items-center justify-between gap-1.5">
-            <span class="font-semibold text-slate-700">基准 (最近邻)</span>
-            <span class="font-bold tabular-nums text-slate-800">
+          <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <span class="whitespace-nowrap font-semibold text-slate-700">基准 (最近邻)</span>
+            <span class="whitespace-nowrap font-bold tabular-nums text-slate-800">
               已服务：{{ baselineSolution.servedCount }} / {{ baselineSolution.totalCount }} 个客户
             </span>
           </div>
@@ -561,23 +586,31 @@ watch(
           </span>
         </div>
         <div class="mt-1.5 flex items-center gap-1 text-[11px]">
+          <template v-if="comparison.comparable">
+            <span
+              :class="[
+                'rounded-full px-1.5 py-0.5 font-semibold',
+                comparison.vehiclesSaved > 0
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : comparison.vehiclesSaved === 0
+                    ? 'bg-slate-100 text-slate-600'
+                    : 'bg-amber-50 text-amber-700',
+              ]"
+            >
+              {{
+                comparison.vehiclesSaved > 0
+                  ? `少用 ${comparison.vehiclesSaved} 辆`
+                  : comparison.vehiclesSaved === 0
+                    ? '车数持平'
+                    : `多用 ${Math.abs(comparison.vehiclesSaved)} 辆`
+              }}
+            </span>
+          </template>
           <span
-            :class="[
-              'rounded-full px-1.5 py-0.5 font-semibold',
-              comparison.vehiclesSaved > 0
-                ? 'bg-emerald-50 text-emerald-700'
-                : comparison.vehiclesSaved === 0
-                  ? 'bg-slate-100 text-slate-600'
-                  : 'bg-amber-50 text-amber-700',
-            ]"
+            v-else
+            class="rounded-full bg-slate-100 px-1.5 py-0.5 font-medium text-slate-400"
           >
-            {{
-              comparison.vehiclesSaved > 0
-                ? `少用 ${comparison.vehiclesSaved} 辆`
-                : comparison.vehiclesSaved === 0
-                  ? '车数持平'
-                  : `多用 ${Math.abs(comparison.vehiclesSaved)} 辆`
-            }}
+            暂不可比
           </span>
           <span class="truncate text-slate-400">
             基线 {{ baselineSolution.metrics.vehiclesUsed }} 辆
@@ -598,15 +631,23 @@ watch(
           <span class="text-[11px] text-slate-500">%</span>
         </div>
         <div class="mt-1.5 flex items-center gap-1 text-[11px]">
+          <template v-if="comparison.comparable">
+            <span
+              :class="[
+                'rounded-full px-1.5 py-0.5 font-semibold',
+                loadRateDiffPct >= 0
+                  ? 'bg-indigo-50 text-indigo-700'
+                  : 'bg-slate-100 text-slate-600',
+              ]"
+            >
+              {{ loadRateDiffPct >= 0 ? `+${loadRateDiffPct.toFixed(1)}%` : `${loadRateDiffPct.toFixed(1)}%` }}
+            </span>
+          </template>
           <span
-            :class="[
-              'rounded-full px-1.5 py-0.5 font-semibold',
-              loadRateDiffPct >= 0
-                ? 'bg-indigo-50 text-indigo-700'
-                : 'bg-slate-100 text-slate-600',
-            ]"
+            v-else
+            class="rounded-full bg-slate-100 px-1.5 py-0.5 font-medium text-slate-400"
           >
-            {{ loadRateDiffPct >= 0 ? `+${loadRateDiffPct.toFixed(1)}%` : `${loadRateDiffPct.toFixed(1)}%` }}
+            暂不可比
           </span>
           <span class="truncate text-slate-400">
             基线 {{ (baselineSolution.metrics.avgLoadRate * 100).toFixed(1) }}%
@@ -626,11 +667,11 @@ watch(
       <div ref="compareChartEl" class="h-44 w-full" />
     </div>
 
-    <!-- ECharts 图表 (b): 优化方案各车次装载量与满载率 -->
+    <!-- ECharts 图表 (b): 当前视图对应方案各车次装载量与满载率 -->
     <div class="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
       <div class="mb-1 flex items-center justify-between">
         <h3 class="text-xs font-bold text-slate-800">
-          优化方案 · 各车次装载量与满载率
+          {{ isBaselineLoadView ? '基准方案' : '优化方案' }} · 各车次装载量与满载率
         </h3>
         <span class="text-[10px] text-slate-400">点击柱条高亮路线</span>
       </div>

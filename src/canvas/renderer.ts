@@ -1,4 +1,9 @@
-import type { VehicleRoute, VrpNode, VrpSolution } from '../types/vrp';
+import type {
+  UnservedReason,
+  VehicleRoute,
+  VrpNode,
+  VrpSolution,
+} from '../types/vrp';
 
 export const LOGICAL_EXTENT = 1000;
 
@@ -109,15 +114,17 @@ export function getCustomerRadiusPx(
   demand: number,
   vp: ViewportTransform,
 ): number {
-  const baseScale = Math.max(0.75, Math.min(1.2, vp.scale / 0.55));
+  const baseScale = Math.max(0.62, Math.min(1.2, vp.scale / 0.55));
   const safeDemand = Math.max(0, demand);
   const rawRadius = (9.5 + Math.sqrt(safeDemand) * 2.4) * baseScale;
-  return Math.max(8.5, Math.min(20, rawRadius));
+  const minR = vp.cssWidth < 460 ? 6.8 : 8.5;
+  return Math.max(minR, Math.min(20, rawRadius));
 }
 
 export function getDepotHalfSizePx(vp: ViewportTransform): number {
-  const baseScale = Math.max(0.8, Math.min(1.2, vp.scale / 0.55));
-  return Math.max(12, Math.min(18, 14 * baseScale));
+  const baseScale = Math.max(0.65, Math.min(1.2, vp.scale / 0.55));
+  const minHalf = vp.cssWidth < 460 ? 9.5 : 12;
+  return Math.max(minHalf, Math.min(18, 14 * baseScale));
 }
 
 /** 命中检测：优先检测仓库与上层客户节点 */
@@ -367,7 +374,8 @@ export class VrpCanvasRenderer {
       this.canvas.height = targetH;
     }
 
-    this.viewport = computeViewportTransform(safeW, safeH, safeDpr);
+    const paddingPx = safeW < 460 ? 12 : 24;
+    this.viewport = computeViewportTransform(safeW, safeH, safeDpr, paddingPx);
     this.render();
     return this.viewport;
   }
@@ -501,11 +509,8 @@ export class VrpCanvasRenderer {
       );
     }
 
-    // 5. 客户点、配送中心与未分配红色虚线告警圈
+    // 5. 客户点、配送中心与分类未分配告警圈（图例与比例尺已外移至画布工具栏，避免遮挡节点）
     this.drawNodes(ctx, vp);
-
-    // 6. 对比图例与比例尺
-    this.drawOverlayHud(ctx, vp);
 
     ctx.restore();
   }
@@ -761,7 +766,13 @@ export class VrpCanvasRenderer {
     ctx: CanvasRenderingContext2D,
     vp: ViewportTransform,
   ): void {
-    const unassignedSet = new Set(this.state.solution?.unassignedNodeIds ?? []);
+    const unservedReasonMap = new Map<string, UnservedReason>();
+    for (const id of this.state.solution?.unassignedNodeIds ?? []) {
+      unservedReasonMap.set(id, 'overload');
+    }
+    for (const client of this.state.solution?.unservedClients ?? []) {
+      unservedReasonMap.set(client.id, client.reason);
+    }
 
     // 先画客户点，最后画配送中心以确保中心仓始终置于最上层
     const sortedNodes = [...this.state.nodes].sort((a, b) => {
@@ -773,8 +784,8 @@ export class VrpCanvasRenderer {
       const pos = logicalToCanvas(node.x, node.y, vp);
       const isSelected = this.state.selectedNodeId === node.id;
       const isHovered = this.state.hoveredNodeId === node.id;
-      const isUnassigned =
-        node.type === 'customer' && unassignedSet.has(node.id);
+      const unservedReason =
+        node.type === 'customer' ? unservedReasonMap.get(node.id) ?? null : null;
 
       if (node.type === 'depot') {
         const half = getDepotHalfSizePx(vp);
@@ -829,14 +840,14 @@ export class VrpCanvasRenderer {
 
         // 仓库名称标签
         ctx.save();
-        ctx.font = '700 11.5px ui-sans-serif, system-ui, sans-serif';
+        ctx.font = `700 ${vp.cssWidth < 460 ? 10.5 : 11.5}px ui-sans-serif, system-ui, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.lineWidth = 3.5;
         ctx.strokeStyle = '#ffffff';
-        ctx.strokeText(node.label, pos.cx, pos.cy + half + 5);
+        ctx.strokeText(node.label, pos.cx, pos.cy + half + 4);
         ctx.fillStyle = '#78350f';
-        ctx.fillText(node.label, pos.cx, pos.cy + half + 5);
+        ctx.fillText(node.label, pos.cx, pos.cy + half + 4);
         ctx.restore();
         continue;
       }
@@ -844,14 +855,24 @@ export class VrpCanvasRenderer {
       // 客户节点
       const radius = getCustomerRadiusPx(node.demand, vp);
 
-      // 未分配告警：红色虚线圈
-      if (isUnassigned) {
+      // 分类未分配告警环：overload 用深红实线光环，fleet_limit 用琥珀虚线圈
+      if (unservedReason === 'overload') {
         ctx.save();
         ctx.beginPath();
-        ctx.arc(pos.cx, pos.cy, radius + 5.5, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
+        ctx.arc(pos.cx, pos.cy, radius + 5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.16)';
         ctx.fill();
         ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.restore();
+      } else if (unservedReason === 'fleet_limit') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(pos.cx, pos.cy, radius + 5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = '#f59e0b';
         ctx.lineWidth = 2.2;
         ctx.setLineDash([4.5, 3.5]);
         ctx.stroke();
@@ -871,7 +892,12 @@ export class VrpCanvasRenderer {
       ctx.save();
       ctx.beginPath();
       ctx.arc(pos.cx, pos.cy, radius, 0, Math.PI * 2);
-      ctx.fillStyle = isUnassigned ? '#dc2626' : '#1e293b';
+      ctx.fillStyle =
+        unservedReason === 'overload'
+          ? '#dc2626'
+          : unservedReason === 'fleet_limit'
+            ? '#d97706'
+            : '#1e293b';
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = '#ffffff';
@@ -879,97 +905,36 @@ export class VrpCanvasRenderer {
       ctx.restore();
 
       // 客户圆圈中心显示需求量数字
+      const fontSize = radius >= 13 ? 10.5 : radius >= 9 ? 9.5 : 8.5;
       ctx.save();
-      ctx.font = `700 ${radius >= 13 ? 10.5 : 9.5}px ui-sans-serif, system-ui, sans-serif`;
+      ctx.font = `700 ${fontSize}px ui-sans-serif, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#ffffff';
       ctx.fillText(formatDemandLabel(node.demand), pos.cx, pos.cy + 0.5);
       ctx.restore();
-    }
-  }
 
-  private drawOverlayHud(
-    ctx: CanvasRenderingContext2D,
-    vp: ViewportTransform,
-  ): void {
-    const stageSize = LOGICAL_EXTENT * vp.scale;
+      // 单点超载右上角加红色 `!` 警戒角标，强化与缺车的视觉区分
+      if (unservedReason === 'overload') {
+        const badgeR = radius >= 10 ? 5.2 : 4.4;
+        const bx = pos.cx + radius * 0.72;
+        const by = pos.cy - radius * 0.72;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
+        ctx.fillStyle = '#b91c1c';
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
 
-    // 比例尺（左下角）
-    const scaleKm = (200 * (this.state.distanceScale ?? 0.05)).toFixed(1);
-    const barPx = 200 * vp.scale;
-    const barX = vp.offsetX + 12;
-    const barY = vp.offsetY + stageSize - 16;
-
-    ctx.save();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(barX - 6, barY - 18, barPx + 96, 24, 6);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(barX, barY - 4);
-    ctx.lineTo(barX + barPx, barY - 4);
-    ctx.moveTo(barX, barY - 8);
-    ctx.lineTo(barX, barY);
-    ctx.moveTo(barX + barPx, barY - 8);
-    ctx.lineTo(barX + barPx, barY);
-    ctx.stroke();
-
-    ctx.font = '600 10.5px ui-sans-serif, system-ui, sans-serif';
-    ctx.fillStyle = '#334155';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`≈ ${scaleKm} km`, barX + barPx + 8, barY - 6);
-    ctx.restore();
-
-    // 双视图对比模式图例（顶部居中，避免遮挡角落聚簇节点）
-    if (this.state.compareMode && this.state.baselineSolution) {
-      const legendW = 216;
-      const legendH = 22;
-      const lx = vp.offsetX + Math.max(8, (stageSize - legendW) / 2);
-      const ly = vp.offsetY + 6;
-      ctx.save();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-      ctx.strokeStyle = '#cbd5e1';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(lx, ly, legendW, legendH, 6);
-      ctx.fill();
-      ctx.stroke();
-
-      // 灰虚线：最近邻基准
-      ctx.strokeStyle = '#94a3b8';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(lx + 10, ly + 11);
-      ctx.lineTo(lx + 30, ly + 11);
-      ctx.stroke();
-
-      ctx.setLineDash([]);
-      ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
-      ctx.fillStyle = '#475569';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('最近邻基线', lx + 34, ly + 11);
-
-      // 彩色实线：CW+2-Opt
-      ctx.strokeStyle = '#10b981';
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(lx + 104, ly + 11);
-      ctx.lineTo(lx + 124, ly + 11);
-      ctx.stroke();
-
-      ctx.fillStyle = '#065f46';
-      ctx.fillText('节约+2-Opt优化', lx + 128, ly + 11);
-      ctx.restore();
+        ctx.font = `800 ${badgeR >= 5 ? 8 : 7}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText('!', bx, by + 0.5);
+        ctx.restore();
+      }
     }
   }
 }

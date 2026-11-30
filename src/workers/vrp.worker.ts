@@ -6,6 +6,7 @@ import {
 import { solveNearestNeighbor } from '../algorithms/nearestNeighbor';
 import type {
   AlgorithmType,
+  OptimizationLevel,
   VehicleConfig,
   VrpNode,
   VrpSolution,
@@ -18,6 +19,7 @@ export interface VrpWorkerRequest {
   nodes: VrpNode[];
   config: VehicleConfig;
   executionMode?: WorkerExecutionMode;
+  optimizationLevel?: OptimizationLevel;
 }
 
 export type VrpComparisonSummary = SolutionComparisonResult;
@@ -49,6 +51,7 @@ export async function solveAndCompareVrp(
   nodes: VrpNode[],
   config: VehicleConfig,
   executionMode: WorkerExecutionMode = 'concurrent',
+  optimizationLevel: OptimizationLevel = 'cw_2opt_ls',
 ): Promise<Omit<VrpWorkerSuccessPayload, 'ok' | 'requestId'>> {
   const totalStart = performance.now();
 
@@ -57,11 +60,15 @@ export async function solveAndCompareVrp(
 
   if (executionMode === 'sequential') {
     nearestNeighbor = solveNearestNeighbor(nodes, config);
-    clarkeWright2Opt = solveClarkeWright2Opt(nodes, config);
+    clarkeWright2Opt = solveClarkeWright2Opt(nodes, config, {
+      level: optimizationLevel,
+    });
   } else {
     const [nnResult, cwResult] = await Promise.all([
       Promise.resolve().then(() => solveNearestNeighbor(nodes, config)),
-      Promise.resolve().then(() => solveClarkeWright2Opt(nodes, config)),
+      Promise.resolve().then(() =>
+        solveClarkeWright2Opt(nodes, config, { level: optimizationLevel }),
+      ),
     ]);
     nearestNeighbor = nnResult;
     clarkeWright2Opt = cwResult;
@@ -108,6 +115,7 @@ if (
         payload.nodes,
         payload.config,
         payload.executionMode ?? 'concurrent',
+        payload.optimizationLevel ?? 'cw_2opt_ls',
       );
       maybeWorkerSelf.postMessage?.({
         ok: true,

@@ -45,6 +45,8 @@ export interface VehicleRoute {
 
 export type AlgorithmType = 'nearest_neighbor' | 'clarke_wright_2opt';
 
+export type OptimizationLevel = 'cw_only' | 'cw_2opt' | 'cw_2opt_ls';
+
 export type UnservedReason = 'overload' | 'fleet_limit';
 
 /** 未能配送的客户明细及原因分类 */
@@ -58,6 +60,7 @@ export interface UnservedClient {
 /** 单次算法求解结果 */
 export interface VrpSolution {
   algorithm: AlgorithmType;
+  optimizationLevel?: OptimizationLevel;
   routes: VehicleRoute[];
   /** 已成功服务的客户数量 */
   servedCount: number;

@@ -24,18 +24,18 @@ const stepIndex = ref(0);
 
 const steps = [
   {
-    title: '① 交互画布',
+    title: '① 交互画布与就地编辑',
     badge: '实时重算',
     icon: MousePointerClick,
     description:
-      '单击画布空白处可新增客户点（默认需求 1.5），直接拖拽仓库或客户节点即可实时触发 Web Worker 后台重算；支持 Ctrl+Z 撤销操作。',
+      '单击画布空白处可新增客户点，单击已有节点直接在画布上方就地修改需求或删除；支持拖拽移动节点及 Ctrl+Z 撤销 / Ctrl+Y 重做。',
   },
   {
-    title: '② 视图对比',
-    badge: '直观降本',
+    title: '② 视图与优化深度对比',
+    badge: '跨路径搜索',
     icon: GitCompareArrows,
     description:
-      '切换「叠加对比」视图，浅灰虚线代表人工就近派单（最近邻基线），彩色实线代表 Clarke-Wright + 2-Opt 优化路线，一眼看清绕路消除效果。',
+      '切换「叠加对比」直观对比最近邻基准与优化路线；在左侧面板还可切换「仅 CW / CW+2-Opt / 跨路径增强」，体验不同局部搜索算子的降本差异。',
   },
   {
     title: '③ 算法原理',
@@ -101,7 +101,7 @@ onBeforeUnmount(() => {
       v-if="open"
       role="dialog"
       aria-label="新手引导"
-      class="fixed right-3 bottom-3 left-3 z-40 mx-auto w-auto max-w-md rounded-2xl border border-indigo-200 bg-white/95 p-4 shadow-2xl backdrop-blur-xs sm:right-5 sm:bottom-5 sm:left-auto sm:mx-0 sm:w-[390px]"
+      class="fixed right-3 bottom-3 left-3 z-40 mx-auto w-auto max-w-md rounded-2xl border border-indigo-200 bg-white/95 p-4 shadow-2xl backdrop-blur-xs sm:right-auto sm:bottom-5 sm:left-1/2 sm:mx-0 sm:w-[400px] sm:-translate-x-1/2"
     >
       <div class="flex items-start justify-between gap-2">
         <div class="flex items-center gap-2">

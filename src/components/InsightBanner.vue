@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import {
   AlertTriangle,
+  Redo2,
   RotateCcw,
   Sparkles,
   Undo2,
@@ -15,10 +16,13 @@ const props = defineProps<{
   unassignedCount: number;
   canUndo: boolean;
   undoCount: number;
+  canRedo?: boolean;
+  redoCount?: number;
 }>();
 
 const emit = defineEmits<{
   (e: 'undo'): void;
+  (e: 'redo'): void;
   (e: 'restore-scenario'): void;
 }>();
 
@@ -111,7 +115,7 @@ const comparison = computed(() =>
       </p>
     </div>
 
-    <!-- 右侧：撤销与还原当前场景按钮 -->
+    <!-- 右侧：撤销、重做与还原当前场景按钮 -->
     <div class="flex shrink-0 items-center gap-1.5">
       <button
         type="button"
@@ -132,6 +136,28 @@ const comparison = computed(() =>
           class="rounded bg-indigo-100 px-1 text-[10px] font-bold tabular-nums text-indigo-700"
         >
           {{ undoCount }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        :disabled="!canRedo"
+        title="重做下一步操作 (Ctrl+Y / Ctrl+Shift+Z)"
+        @click="emit('redo')"
+        :class="[
+          'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition',
+          canRedo
+            ? 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700'
+            : 'cursor-not-allowed border-slate-100 bg-slate-50/50 text-slate-300',
+        ]"
+      >
+        <Redo2 class="h-3.5 w-3.5" />
+        <span>重做</span>
+        <span
+          v-if="redoCount && redoCount > 0"
+          class="rounded bg-indigo-100 px-1 text-[10px] font-bold tabular-nums text-indigo-700"
+        >
+          {{ redoCount }}
         </span>
       </button>
 

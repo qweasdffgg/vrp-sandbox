@@ -5,6 +5,7 @@ import {
   onMounted,
   ref,
   toRaw,
+  watch,
 } from 'vue';
 import {
   BarChart3,
@@ -13,11 +14,15 @@ import {
   Cpu,
   Pause,
   Play,
+  RotateCcw,
   SlidersHorizontal,
   Table2,
   Truck,
 } from 'lucide-vue-next';
-import { solveClarkeWright2Opt } from './algorithms/clarkeWright2Opt';
+import {
+  getOptimizationShortLabel,
+  solveClarkeWright2Opt,
+} from './algorithms/clarkeWright2Opt';
 import { solveNearestNeighbor } from './algorithms/nearestNeighbor';
 import AlgorithmModal from './components/AlgorithmModal.vue';
 import ControlPanel from './components/ControlPanel.vue';
@@ -30,7 +35,12 @@ import {
   PRESET_SCENARIOS,
   generateRandomScenario,
 } from './presets/scenarios';
-import type { VehicleConfig, VrpNode, VrpSolution } from './types/vrp';
+import type {
+  OptimizationLevel,
+  VehicleConfig,
+  VrpNode,
+  VrpSolution,
+} from './types/vrp';
 import type { CanvasViewMode } from './utils/export';
 import {
   cloneSnapshot,
@@ -63,13 +73,28 @@ const activeScenarioName = ref<string>(DEFAULT_SCENARIO.name);
 const nodes = ref<VrpNode[]>(cloneNodes(DEFAULT_SCENARIO.nodes));
 const config = ref<VehicleConfig>(cloneConfig(DEFAULT_SCENARIO.config));
 
+const optimizationLevel = ref<OptimizationLevel>('cw_2opt_ls');
+const optimizationShortLabel = computed(() =>
+  getOptimizationShortLabel(optimizationLevel.value),
+);
+
 const baselineSolution = ref<VrpSolution>(
   solveNearestNeighbor(nodes.value, config.value),
 );
 const optimizedSolution = ref<VrpSolution>(
-  solveClarkeWright2Opt(nodes.value, config.value),
+  solveClarkeWright2Opt(nodes.value, config.value, {
+    level: optimizationLevel.value,
+  }),
 );
-const workerComputeTimeMs = ref<number>(0);
+const workerComputeTimeMs = ref<number>(
+  Number(
+    Math.max(
+      0.1,
+      baselineSolution.value.metrics.computeTimeMs +
+        optimizedSolution.value.metrics.computeTimeMs,
+    ).toFixed(3),
+  ),
+);
 const isComputing = ref<boolean>(false);
 
 const viewMode = ref<CanvasViewMode>('compare');
@@ -82,8 +107,9 @@ const showAlgorithmModal = ref<boolean>(false);
 const showOnboarding = ref<boolean>(false);
 const randomSeed = ref<string>('2026');
 
-// 20 步撤销历史栈
+// 20 步撤销 / 重做历史栈
 const historyStack = ref<SandboxSnapshot[]>([]);
+const redoStack = ref<SandboxSnapshot[]>([]);
 let dragStartState: {
   snapshot: SandboxSnapshot;
   id: string;
@@ -124,6 +150,7 @@ function captureSnapshot(): SandboxSnapshot {
 
 function recordUndoSnapshot(snapshot = captureSnapshot()) {
   historyStack.value = pushHistory(historyStack.value, snapshot);
+  redoStack.value = [];
 }
 
 function recordBurstSnapshot() {
@@ -151,7 +178,18 @@ function applySnapshot(snapshot: SandboxSnapshot) {
 function handleUndo() {
   const { nextStack, restored } = popHistory(historyStack.value);
   if (!restored) return;
+  redoStack.value = pushHistory(redoStack.value, captureSnapshot());
   historyStack.value = nextStack;
+  lastEditBurstTime = 0;
+  applySnapshot(restored);
+  scheduleSolve(true);
+}
+
+function handleRedo() {
+  const { nextStack, restored } = popHistory(redoStack.value);
+  if (!restored) return;
+  historyStack.value = pushHistory(historyStack.value, captureSnapshot());
+  redoStack.value = nextStack;
   lastEditBurstTime = 0;
   applySnapshot(restored);
   scheduleSolve(true);
@@ -169,24 +207,41 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function handleGlobalKeydown(event: KeyboardEvent) {
-  const isUndoKey =
-    (event.ctrlKey || event.metaKey) &&
-    !event.shiftKey &&
-    !event.altKey &&
-    event.key.toLowerCase() === 'z';
-  if (!isUndoKey) return;
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
   if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) {
     return;
   }
-  if (historyStack.value.length === 0) return;
-  event.preventDefault();
-  handleUndo();
+  const key = event.key.toLowerCase();
+  const isUndoKey = !event.shiftKey && key === 'z';
+  const isRedoKey = (event.shiftKey && key === 'z') || (!event.shiftKey && key === 'y');
+
+  if (isUndoKey && historyStack.value.length > 0) {
+    event.preventDefault();
+    handleUndo();
+  } else if (isRedoKey && redoStack.value.length > 0) {
+    event.preventDefault();
+    handleRedo();
+  }
 }
+
+watch(viewMode, () => {
+  selectedVehicleIndex.value = null;
+});
+
+watch(
+  () => activeCanvasSolution.value.routes.length,
+  (len) => {
+    if (len === 0 && animating.value) {
+      animating.value = false;
+    }
+  },
+);
 
 function dispatchWorkerSolve() {
   const reqId = ++latestRequestId;
   const plainNodes = cloneNodes(nodes.value);
   const plainConfig = cloneConfig(config.value);
+  const level = optimizationLevel.value;
   isComputing.value = true;
 
   if (vrpWorker) {
@@ -195,12 +250,13 @@ function dispatchWorkerSolve() {
       nodes: plainNodes,
       config: plainConfig,
       executionMode: 'concurrent',
+      optimizationLevel: level,
     };
     vrpWorker.postMessage(request);
     return;
   }
 
-  solveAndCompareVrp(plainNodes, plainConfig, 'concurrent')
+  solveAndCompareVrp(plainNodes, plainConfig, 'concurrent', level)
     .then((res) => {
       if (reqId !== latestRequestId) return;
       baselineSolution.value = res.nearestNeighbor;
@@ -264,8 +320,7 @@ onMounted(() => {
     };
   }
 
-  // 页面加载立即通过 Worker 计算默认场景 3
-  scheduleSolve(true);
+  // 首屏同步计算已就绪，Worker 初始化后静默待命响应后续交互
 });
 
 onBeforeUnmount(() => {
@@ -276,6 +331,12 @@ onBeforeUnmount(() => {
   vrpWorker?.terminate();
   vrpWorker = null;
 });
+
+function handleUpdateOptimizationLevel(level: OptimizationLevel) {
+  optimizationLevel.value = level;
+  selectedVehicleIndex.value = null;
+  scheduleSolve(true);
+}
 
 function handleDismissOnboarding() {
   showOnboarding.value = false;
@@ -461,7 +522,7 @@ function handleImportScenario(payload: {
               </span>
             </div>
             <p class="hidden text-[11px] text-slate-500 sm:block">
-              Web Worker 后台异步求解 · 最近邻基准 vs Clarke-Wright + 2-Opt 实时对比
+              Web Worker 后台异步求解 · 最近邻基准 vs {{ optimizationShortLabel }} 实时对比
             </p>
           </div>
         </div>
@@ -536,12 +597,15 @@ function handleImportScenario(payload: {
           :selected-node="selectedNode"
           :unserved-clients="activeCanvasSolution.unservedClients"
           :random-seed="randomSeed"
+          :optimization-level="optimizationLevel"
           :view-mode="viewMode"
           :animating="animating"
           :animation-speed="animationSpeed"
+          :can-animate="activeCanvasSolution.routes.length > 0"
           @select-scenario="handleSelectScenario"
           @generate-random="handleGenerateRandom"
           @update:random-seed="randomSeed = $event"
+          @update:optimization-level="handleUpdateOptimizationLevel"
           @reset-scenario="handleResetScenario"
           @update:config="handleUpdateConfig"
           @update:view-mode="viewMode = $event"
@@ -565,7 +629,10 @@ function handleImportScenario(payload: {
               :unassigned-count="activeCanvasSolution.unassignedNodeIds.length"
               :can-undo="historyStack.length > 0"
               :undo-count="historyStack.length"
+              :can-redo="redoStack.length > 0"
+              :redo-count="redoStack.length"
               @undo="handleUndo"
+              @redo="handleRedo"
               @restore-scenario="handleResetScenario"
             />
 
@@ -576,6 +643,7 @@ function handleImportScenario(payload: {
                 :solution="activeCanvasSolution"
                 :baseline-solution="activeBaselineOverlay"
                 :compare-mode="viewMode === 'compare'"
+                :optimization-short-label="optimizationShortLabel"
                 :selected-node-id="selectedNodeId"
                 :selected-vehicle-index="selectedVehicleIndex"
                 :animating="animating"
@@ -586,6 +654,8 @@ function handleImportScenario(payload: {
                 @node-drag-start="handleNodeDragStart"
                 @update-node-position="handleUpdateNodePosition"
                 @node-drag-end="handleNodeDragEnd"
+                @update-node="handleUpdateNode"
+                @delete-node="handleDeleteNode"
                 @select-node="selectedNodeId = $event?.id ?? null"
                 @select-route="selectedVehicleIndex = $event"
               />
@@ -599,6 +669,8 @@ function handleImportScenario(payload: {
               :optimized-solution="optimizedSolution"
               :config="config"
               :selected-vehicle-index="selectedVehicleIndex"
+              :view-mode="viewMode"
+              :optimization-short-label="optimizationShortLabel"
               @select-route="selectedVehicleIndex = $event"
             />
           </div>
@@ -611,6 +683,7 @@ function handleImportScenario(payload: {
           :config="config"
           :scenario-name="activeScenarioName"
           :selected-vehicle-index="selectedVehicleIndex"
+          :optimization-short-label="optimizationShortLabel"
           @select-route="selectedVehicleIndex = $event"
           @import-scenario="handleImportScenario"
         />
@@ -627,17 +700,21 @@ function handleImportScenario(payload: {
           :unassigned-count="activeCanvasSolution.unassignedNodeIds.length"
           :can-undo="historyStack.length > 0"
           :undo-count="historyStack.length"
+          :can-redo="redoStack.length > 0"
+          :redo-count="redoStack.length"
           @undo="handleUndo"
+          @redo="handleRedo"
           @restore-scenario="handleResetScenario"
         />
 
-        <div class="h-[265px] sm:h-[340px]">
+        <div class="h-[310px] sm:h-[360px]">
           <VrpCanvas
             ref="canvasMobileRef"
             :nodes="nodes"
             :solution="activeCanvasSolution"
             :baseline-solution="activeBaselineOverlay"
             :compare-mode="viewMode === 'compare'"
+            :optimization-short-label="optimizationShortLabel"
             :selected-node-id="selectedNodeId"
             :selected-vehicle-index="selectedVehicleIndex"
             :animating="animating"
@@ -648,13 +725,15 @@ function handleImportScenario(payload: {
             @node-drag-start="handleNodeDragStart"
             @update-node-position="handleUpdateNodePosition"
             @node-drag-end="handleNodeDragEnd"
+            @update-node="handleUpdateNode"
+            @delete-node="handleDeleteNode"
             @select-node="selectedNodeId = $event?.id ?? null"
             @select-route="selectedVehicleIndex = $event"
           />
         </div>
 
         <!-- 移动端快捷视图与播放条 -->
-        <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center justify-between gap-1.5">
           <div class="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
             <button
               v-for="mode in (
@@ -678,18 +757,50 @@ function handleImportScenario(payload: {
             </button>
           </div>
 
-          <button
-            type="button"
-            @click="animating = !animating"
-            :class="[
-              'inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white',
-              animating ? 'bg-amber-600' : 'bg-indigo-600',
-            ]"
-          >
-            <Pause v-if="animating" class="h-3 w-3 fill-current" />
-            <Play v-else class="h-3 w-3 fill-current" />
-            {{ animating ? '暂停' : '巡航' }}
-          </button>
+          <div class="flex items-center gap-1.5">
+            <select
+              aria-label="移动端动画倍速"
+              :value="animationSpeed"
+              @change="
+                animationSpeed = Number(
+                  ($event.target as HTMLSelectElement).value,
+                )
+              "
+              class="rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[11px] font-semibold text-slate-700 outline-none"
+            >
+              <option :value="0.5">0.5x</option>
+              <option :value="1">1x</option>
+              <option :value="2">2x</option>
+              <option :value="3">3x</option>
+            </select>
+
+            <button
+              type="button"
+              title="重置巡航进度"
+              @click="handleResetAnimation"
+              class="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition hover:bg-slate-50"
+            >
+              <RotateCcw class="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              :disabled="activeCanvasSolution.routes.length === 0"
+              @click="animating = !animating"
+              :class="[
+                'inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white transition',
+                activeCanvasSolution.routes.length === 0
+                  ? 'cursor-not-allowed bg-slate-300 text-slate-500'
+                  : animating
+                    ? 'bg-amber-600'
+                    : 'bg-indigo-600',
+              ]"
+            >
+              <Pause v-if="animating" class="h-3 w-3 fill-current" />
+              <Play v-else class="h-3 w-3 fill-current" />
+              {{ animating ? '暂停' : '巡航' }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -753,12 +864,16 @@ function handleImportScenario(payload: {
           :selected-node="selectedNode"
           :unserved-clients="activeCanvasSolution.unservedClients"
           :random-seed="randomSeed"
+          :optimization-level="optimizationLevel"
           :view-mode="viewMode"
           :animating="animating"
           :animation-speed="animationSpeed"
+          :can-animate="activeCanvasSolution.routes.length > 0"
+          :hide-view-and-animation-card="true"
           @select-scenario="handleSelectScenario"
           @generate-random="handleGenerateRandom"
           @update:random-seed="randomSeed = $event"
+          @update:optimization-level="handleUpdateOptimizationLevel"
           @reset-scenario="handleResetScenario"
           @update:config="handleUpdateConfig"
           @update:view-mode="viewMode = $event"
@@ -776,6 +891,8 @@ function handleImportScenario(payload: {
           :optimized-solution="optimizedSolution"
           :config="config"
           :selected-vehicle-index="selectedVehicleIndex"
+          :view-mode="viewMode"
+          :optimization-short-label="optimizationShortLabel"
           @select-route="selectedVehicleIndex = $event"
         />
 
@@ -786,6 +903,7 @@ function handleImportScenario(payload: {
           :config="config"
           :scenario-name="activeScenarioName"
           :selected-vehicle-index="selectedVehicleIndex"
+          :optimization-short-label="optimizationShortLabel"
           @select-route="selectedVehicleIndex = $event"
           @import-scenario="handleImportScenario"
         />

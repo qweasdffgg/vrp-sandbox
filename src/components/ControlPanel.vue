@@ -14,33 +14,48 @@ import {
   Warehouse,
 } from 'lucide-vue-next';
 import {
+  OPTIMIZATION_LEVEL_OPTIONS,
+} from '../algorithms/clarkeWright2Opt';
+import {
   generateRandomSeedString,
   type PresetScenario,
 } from '../presets/scenarios';
 import type {
+  OptimizationLevel,
   UnservedClient,
   VehicleConfig,
   VrpNode,
 } from '../types/vrp';
 import type { CanvasViewMode } from '../utils/export';
 
-const props = defineProps<{
-  presets: readonly PresetScenario[];
-  activeScenarioId: string;
-  config: VehicleConfig;
-  nodes: readonly VrpNode[];
-  selectedNode: VrpNode | null;
-  unservedClients: readonly UnservedClient[];
-  randomSeed: string;
-  viewMode: CanvasViewMode;
-  animating: boolean;
-  animationSpeed: number;
-}>();
+const props = withDefaults(
+  defineProps<{
+    presets: readonly PresetScenario[];
+    activeScenarioId: string;
+    config: VehicleConfig;
+    nodes: readonly VrpNode[];
+    selectedNode: VrpNode | null;
+    unservedClients: readonly UnservedClient[];
+    randomSeed: string;
+    optimizationLevel?: OptimizationLevel;
+    viewMode: CanvasViewMode;
+    animating: boolean;
+    animationSpeed: number;
+    canAnimate?: boolean;
+    hideViewAndAnimationCard?: boolean;
+  }>(),
+  {
+    optimizationLevel: 'cw_2opt_ls',
+    canAnimate: true,
+    hideViewAndAnimationCard: false,
+  },
+);
 
 const emit = defineEmits<{
   (e: 'select-scenario', id: string): void;
   (e: 'generate-random', payload: { customerCount: number; seed: string }): void;
   (e: 'update:randomSeed', seed: string): void;
+  (e: 'update:optimizationLevel', level: OptimizationLevel): void;
   (e: 'reset-scenario'): void;
   (e: 'update:config', config: VehicleConfig): void;
   (e: 'update:viewMode', mode: CanvasViewMode): void;
@@ -56,6 +71,22 @@ const emit = defineEmits<{
 }>();
 
 const randomCount = ref(28);
+
+function clampRandomCount(): number {
+  const raw = Number(randomCount.value);
+  const clamped = Number.isFinite(raw)
+    ? Math.max(15, Math.min(50, Math.round(raw)))
+    : 28;
+  randomCount.value = clamped;
+  return clamped;
+}
+
+const activeOptimizationOption = computed(
+  () =>
+    OPTIMIZATION_LEVEL_OPTIONS.find(
+      (opt) => opt.id === props.optimizationLevel,
+    ) ?? OPTIMIZATION_LEVEL_OPTIONS[2],
+);
 
 const customers = computed(() =>
   props.nodes.filter((n) => n.type === 'customer'),
@@ -79,11 +110,20 @@ const fleetLimitClients = computed(() =>
   props.unservedClients.filter((c) => c.reason === 'fleet_limit'),
 );
 
+function handleGenerateRandomClick() {
+  const count = clampRandomCount();
+  emit('generate-random', {
+    customerCount: count,
+    seed: props.randomSeed,
+  });
+}
+
 function handleRollNewSeed() {
+  const count = clampRandomCount();
   const nextSeed = generateRandomSeedString();
   emit('update:randomSeed', nextSeed);
   emit('generate-random', {
-    customerCount: randomCount.value,
+    customerCount: count,
     seed: nextSeed,
   });
 }
@@ -152,7 +192,7 @@ function handleNodeLabelChange(label: string) {
         <p class="mt-1 text-[11px] text-rose-700">
           单点需求超过单车限重 ({{ config.maxCapacity }})，<strong>需提高单车限重或拆分订单</strong>：
         </p>
-        <div class="mt-1.5 flex flex-wrap gap-1">
+        <div class="mt-1.5 flex max-h-28 flex-wrap gap-1 overflow-y-auto pr-0.5">
           <button
             v-for="client in overloadClients"
             :key="`ov-${client.id}`"
@@ -182,7 +222,7 @@ function handleNodeLabelChange(label: string) {
         <p class="mt-1 text-[11px] text-amber-800">
           受限于最大车辆数 ({{ config.maxVehicles }} 辆) 或剩余空间，<strong>需增加可用车辆数或调高单车限重</strong>：
         </p>
-        <div class="mt-1.5 flex flex-wrap gap-1">
+        <div class="mt-1.5 flex max-h-28 flex-wrap gap-1 overflow-y-auto pr-0.5">
           <button
             v-for="client in fleetLimitClients"
             :key="`fl-${client.id}`"
@@ -240,24 +280,20 @@ function handleNodeLabelChange(label: string) {
       <div class="mt-2.5 space-y-2">
         <div class="flex items-center gap-2">
           <div class="flex flex-1 items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px]">
-            <span class="text-slate-500">随机点数</span>
+            <span class="text-slate-500">随机点数 (15~50)</span>
             <input
               v-model.number="randomCount"
               type="number"
               min="15"
               max="50"
               aria-label="随机客户点数"
+              @blur="clampRandomCount"
               class="w-12 rounded border border-slate-200 bg-white px-1 py-0.5 text-center font-semibold text-slate-800 outline-none focus:border-indigo-500"
             />
           </div>
           <button
             type="button"
-            @click="
-              emit('generate-random', {
-                customerCount: randomCount,
-                seed: randomSeed,
-              })
-            "
+            @click="handleGenerateRandomClick"
             class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-indigo-700 active:scale-[0.98]"
           >
             <Shuffle class="h-3.5 w-3.5" />
@@ -280,7 +316,7 @@ function handleNodeLabelChange(label: string) {
                   ($event.target as HTMLInputElement).value,
                 )
               "
-              class="w-full min-w-0 rounded border border-slate-200 bg-white px-2 py-0.5 text-right font-mono text-[11px] font-semibold text-slate-800 outline-none focus:border-indigo-500"
+              class="w-full min-w-0 rounded border border-slate-200 bg-white px-2 py-0.5 text-left font-mono text-[11px] font-semibold text-slate-800 outline-none focus:border-indigo-500"
             />
           </div>
           <button
@@ -294,10 +330,43 @@ function handleNodeLabelChange(label: string) {
           </button>
         </div>
       </div>
+
+      <!-- 优化引擎局部搜索深度 -->
+      <div class="mt-3 border-t border-slate-100 pt-2.5">
+        <div class="mb-1.5 flex items-center justify-between text-[11px]">
+          <span class="font-semibold text-slate-700">优化引擎算法等级</span>
+          <span class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+            {{ activeOptimizationOption.shortLabel }}
+          </span>
+        </div>
+        <div class="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1">
+          <button
+            v-for="opt in OPTIMIZATION_LEVEL_OPTIONS"
+            :key="opt.id"
+            type="button"
+            :data-testid="`opt-level-${opt.id}`"
+            @click="emit('update:optimizationLevel', opt.id)"
+            :class="[
+              'rounded-md px-1 py-1.5 text-[10.5px] font-semibold transition',
+              optimizationLevel === opt.id
+                ? 'bg-indigo-600 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900',
+            ]"
+          >
+            {{ opt.id === 'cw_2opt_ls' ? '跨路径增强' : opt.shortLabel }}
+          </button>
+        </div>
+        <p class="mt-1 text-[10.5px] leading-snug text-slate-500">
+          {{ activeOptimizationOption.description }}
+        </p>
+      </div>
     </section>
 
-    <!-- 视图模式与动画播放控制 -->
-    <section class="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+    <!-- 视图模式与动画播放控制（移动端顶部已有快捷栏，可自动折叠防重复） -->
+    <section
+      v-if="!hideViewAndAnimationCard"
+      class="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs"
+    >
       <h2 class="mb-2.5 text-xs font-bold text-slate-800">视图模式与巡航仿真</h2>
 
       <div class="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1">
@@ -326,12 +395,15 @@ function handleNodeLabelChange(label: string) {
       <div class="mt-2.5 flex items-center gap-2">
         <button
           type="button"
+          :disabled="!canAnimate"
           @click="emit('update:animating', !animating)"
           :class="[
             'inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition',
-            animating
-              ? 'bg-amber-600 hover:bg-amber-700'
-              : 'bg-indigo-600 hover:bg-indigo-700',
+            !canAnimate
+              ? 'cursor-not-allowed bg-slate-300 text-slate-500'
+              : animating
+                ? 'bg-amber-600 hover:bg-amber-700'
+                : 'bg-indigo-600 hover:bg-indigo-700',
           ]"
         >
           <Pause v-if="animating" class="h-3.5 w-3.5 fill-current" />

@@ -60,4 +60,32 @@ describe('Undo History Stack (20 steps max)', () => {
     expect(hasPositionChanged({ x: 100, y: 200 }, { x: 100, y: 200 })).toBe(false);
     expect(hasPositionChanged({ x: 100, y: 200 }, { x: 100.5, y: 200 })).toBe(true);
   });
+
+  it('supports paired undo and redo stack transitions without mutating snapshots', () => {
+    let undoStack: SandboxSnapshot[] = [];
+    let redoStack: SandboxSnapshot[] = [];
+
+    const stateA = makeSnapshot('A', 0);
+    const stateB = makeSnapshot('B', 20);
+    const stateC = makeSnapshot('C', 40);
+
+    undoStack = pushHistory(undoStack, stateA);
+    undoStack = pushHistory(undoStack, stateB);
+
+    // Undo from C -> B: push C onto redoStack
+    const u1 = popHistory(undoStack);
+    expect(u1.restored?.activeScenarioId).toContain('B');
+    redoStack = pushHistory(redoStack, stateC);
+    undoStack = u1.nextStack;
+
+    // Redo back to C: push B back onto undoStack
+    const r1 = popHistory(redoStack);
+    expect(r1.restored?.activeScenarioId).toContain('C');
+    expect(r1.restored?.config.maxCapacity).toBe(58);
+    undoStack = pushHistory(undoStack, stateB);
+    redoStack = r1.nextStack;
+
+    expect(undoStack).toHaveLength(2);
+    expect(redoStack).toHaveLength(0);
+  });
 });
