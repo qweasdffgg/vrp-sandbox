@@ -7,38 +7,22 @@
 [![ECharts](https://img.shields.io/badge/ECharts-6-aa314d?logo=apacheecharts&logoColor=white)](https://echarts.apache.org/)
 [![Vitest](https://img.shields.io/badge/Vitest-3-6e9f18?logo=vitest&logoColor=white)](https://vitest.dev/)
 
-一款纯前端零后端依赖的 **带容量约束车辆路径规划（CVRP）交互式可视化沙盘**。内置高分屏 HTML5 Canvas 交互地图、Web Worker 后台并发求解引擎、**最近邻贪心（Nearest Neighbor）** 与 **平行 Clarke-Wright 节约里程法 + 单路径 2-Opt（Clarke-Wright + 2-Opt）** 双算法实时对比看板，支持桌面端调度台与移动端触控操作。
+一款纯前端零后端依赖的 **带容量约束车辆路径规划（CVRP）高密度暗色桌面工作台**。内置高分屏 HTML5 Canvas 交互地图、Web Worker 后台并发求解引擎、**最近邻贪心（Nearest Neighbor）** 与 **平行 Clarke-Wright + 单路径 2-Opt + 跨路径局部搜索** 双算法分屏实时对比看板（建议在 **1280px 及以上** 桌面端浏览器中使用，`< 1024px` 视口自动展示桌面大屏引导提示）。
 
 > **在线演示（Cloudflare Pages）**：[https://vrp-sandbox.pages.dev](https://vrp-sandbox.pages.dev)
 
 ---
 
-## 界面实机预览
-
-### 桌面端调度控制台（默认多聚类对比 & 载重超限告警）
-
-| 桌面端默认双算法对比视图 | 载重收紧触发未分配节点红色告警 |
-| :---: | :---: |
-| ![桌面端默认对比视图](docs/screenshots/desktop-overview.png) | ![载重超限红色告警视图](docs/screenshots/desktop-overload-alert.png) |
-
-### 移动端自适应视图（390px 宽屏：顶部固定画布 + 底部标签页）
-
-<p align="center">
-  <img src="docs/screenshots/mobile-view.png" alt="移动端自适应视图" width="340" />
-</p>
-
----
-
 ## 核心功能清单
 
+- **100vh 锁定三栏暗色工作台**：顶部单行紧凑工具栏 + 左侧 `300px` 参数与绘图栏 + 中央自适应画布（支持**左右分屏并同步缩放/平移**）+ 右侧 `360px` 可折叠 KPI 与诊断栏，左右边栏独立滚动、画布区零滚动。
 - **3 套内置城配预设 + 可复现随机路网生成**：覆盖「城市商超均匀配送（24 客户）」「郊区离散大单配送（18 客户）」「多聚类工业园区配送（36 客户）」以及 `15 ~ 50` 客户点 + 自定义随机种子（`Mulberry32`）生成器。
-- **高分屏交互式 Canvas 画布（`0 ~ 1000` 逻辑坐标系）**：
-  - 自动适配 `window.devicePixelRatio` 与容器尺寸，外置顶部图例/高亮条与底部比例尺，避免遮挡聚簇点位。
-  - 同时兼容桌面鼠标与手机触控：点击空白新增客户点（默认需求 `1.5`）、拖拽移动仓库或客户节点、选中节点后在画布上方就地修改需求量或删除、支持 **20 步撤销 / 重做（`Ctrl+Z` / `Ctrl+Y`）** 与悬浮 Tooltip。
-  - 支持「优化方案 / 基准方案 / 叠加对比」三种视图，以及基于 `requestAnimationFrame` 的货车沿路线巡航动画（支持倍速调节与暂停/重置）。
+- **高分屏桌面键鼠画布（`0 ~ 1000` 逻辑坐标系）**：
+  - 自动适配 `window.devicePixelRatio` 与容器尺寸，支持**以鼠标光标为中心的滚轮缩放**、**中键或 `Space` + 左键拖拽平移**、**`R` 键视角复位**。
+  - **双击空白处**快速新增客户点（默认需求 `1.5`）、左键拖拽移动节点、选中后就地修改需求量、**`Delete` 删除选中节点**、**`Ctrl+Z` / `Ctrl+Shift+Z` 20 步撤销重做**、**`Space` 立即重算**（输入框聚焦时自动禁用全局快捷键冲突）。
+  - 支持「分屏 / 叠加 / 优化 / 基准」四种视图、路径与右侧车次列表**双向悬停高亮联动**，以及基于 `requestAnimationFrame` 的货车巡航动画。
 - **Web Worker 后台异步求解（150ms 防抖）**：无阻塞并发重算最近邻基线与优化方案，支持切换「**仅 CW** / **CW + 2-Opt** / **CW + 跨路径增强（Relocate + Swap）**」三档优化深度。
-- **ECharts 量化看板与派车调度表**：4 张 KPI 降幅对比卡片、双轴柱状对比图、随当前视图联动的各车次装载/满载率柱状图（含限重标线，支持点击联动高亮路线）。
-- **分类运力告警与数据导入导出**：单点超载（深红实线圈 + `!` 角标）与缺车/总运力不足（琥珀虚线圈）画布+侧栏双通道分类告警；支持带 **UTF-8 BOM** 的派车单 CSV 导出（Windows Excel 中文不乱码）及 JSON 算例导入导出。
+- **分类运力告警定位与数据导入导出**：单点超载（深红实线圈 + `!` 角标）与缺车/总运力不足（琥珀虚线圈）分类诊断，点击右侧告警条目自动缩放高亮定位对应节点；支持带 **UTF-8 BOM** 的派车单 CSV 导出及 JSON 算例导入导出。
 
 ---
 

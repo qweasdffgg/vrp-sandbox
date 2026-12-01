@@ -6,15 +6,31 @@ import type {
 } from '../types/vrp';
 
 export const LOGICAL_EXTENT = 1000;
+export const MIN_CAMERA_ZOOM = 0.5;
+export const MAX_CAMERA_ZOOM = 8;
+
+export interface CanvasCamera {
+  zoom: number;
+  centerX: number;
+  centerY: number;
+}
+
+export const DEFAULT_CAMERA: CanvasCamera = {
+  zoom: 1,
+  centerX: LOGICAL_EXTENT / 2,
+  centerY: LOGICAL_EXTENT / 2,
+};
 
 export interface ViewportTransform {
   cssWidth: number;
   cssHeight: number;
   dpr: number;
   paddingPx: number;
+  baseScale: number;
   scale: number;
   offsetX: number;
   offsetY: number;
+  camera: CanvasCamera;
 }
 
 export interface CanvasRenderState {
@@ -22,7 +38,9 @@ export interface CanvasRenderState {
   solution: VrpSolution | null;
   baselineSolution?: VrpSolution | null;
   compareMode?: boolean;
+  camera?: CanvasCamera;
   selectedNodeId?: string | null;
+  locatedNodeId?: string | null;
   hoveredNodeId?: string | null;
   selectedVehicleIndex?: number | null;
   hoveredVehicleIndex?: number | null;
@@ -31,14 +49,25 @@ export interface CanvasRenderState {
   animationProgress?: number;
 }
 
+function clampZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return 1;
+  return Math.max(MIN_CAMERA_ZOOM, Math.min(MAX_CAMERA_ZOOM, zoom));
+}
+
+function clampCenter(value: number): number {
+  if (!Number.isFinite(value)) return LOGICAL_EXTENT / 2;
+  return Math.max(-250, Math.min(LOGICAL_EXTENT + 250, value));
+}
+
 /**
- * 计算容器自适应的等比视口变换，保证 0 ~ 1000 逻辑坐标系不发生拉伸畸变
+ * 计算容器自适应的等比视口变换，支持桌面端相机缩放与平移
  */
 export function computeViewportTransform(
   cssWidth: number,
   cssHeight: number,
   dpr = 1,
   paddingPx = 28,
+  camera: CanvasCamera = DEFAULT_CAMERA,
 ): ViewportTransform {
   const safeW = Math.max(1, cssWidth);
   const safeH = Math.max(1, cssHeight);
@@ -50,17 +79,81 @@ export function computeViewportTransform(
 
   const availW = Math.max(1, safeW - safePadding * 2);
   const availH = Math.max(1, safeH - safePadding * 2);
-  const scale = Math.min(availW / LOGICAL_EXTENT, availH / LOGICAL_EXTENT);
-  const stagePx = LOGICAL_EXTENT * scale;
+  const baseScale = Math.min(availW / LOGICAL_EXTENT, availH / LOGICAL_EXTENT);
+  const safeCamera: CanvasCamera = {
+    zoom: clampZoom(camera.zoom),
+    centerX: clampCenter(camera.centerX),
+    centerY: clampCenter(camera.centerY),
+  };
+  const scale = baseScale * safeCamera.zoom;
 
   return {
     cssWidth: safeW,
     cssHeight: safeH,
     dpr: safeDpr,
     paddingPx: safePadding,
+    baseScale,
     scale,
-    offsetX: (safeW - stagePx) / 2,
-    offsetY: (safeH - stagePx) / 2,
+    offsetX: safeW / 2 - safeCamera.centerX * scale,
+    offsetY: safeH / 2 - safeCamera.centerY * scale,
+    camera: safeCamera,
+  };
+}
+
+/**
+ * 以画布指针像素坐标 (cx, cy) 为中心进行缩放，保持指针下的逻辑坐标点静止
+ */
+export function zoomCameraAtPoint(
+  camera: CanvasCamera,
+  cx: number,
+  cy: number,
+  zoomFactor: number,
+  vp: ViewportTransform,
+): CanvasCamera {
+  const nextZoom = clampZoom(camera.zoom * zoomFactor);
+  const nextScale = vp.baseScale * nextZoom;
+  if (nextScale <= 1e-9 || vp.scale <= 1e-9) {
+    return { ...camera, zoom: nextZoom };
+  }
+  const anchorX = (cx - vp.offsetX) / vp.scale;
+  const anchorY = (cy - vp.offsetY) / vp.scale;
+  const nextOffsetX = cx - anchorX * nextScale;
+  const nextOffsetY = cy - anchorY * nextScale;
+  return {
+    zoom: Number(nextZoom.toFixed(4)),
+    centerX: clampCenter((vp.cssWidth / 2 - nextOffsetX) / nextScale),
+    centerY: clampCenter((vp.cssHeight / 2 - nextOffsetY) / nextScale),
+  };
+}
+
+/**
+ * 按屏幕像素位移平移相机
+ */
+export function panCameraByPixels(
+  camera: CanvasCamera,
+  dxPx: number,
+  dyPx: number,
+  vp: ViewportTransform,
+): CanvasCamera {
+  if (vp.scale <= 1e-9) return camera;
+  return {
+    zoom: clampZoom(camera.zoom),
+    centerX: clampCenter(camera.centerX - dxPx / vp.scale),
+    centerY: clampCenter(camera.centerY - dyPx / vp.scale),
+  };
+}
+
+/**
+ * 将相机定位聚焦到指定节点
+ */
+export function focusCameraOnNode(
+  node: Pick<VrpNode, 'x' | 'y'>,
+  currentZoom = 1,
+): CanvasCamera {
+  return {
+    zoom: clampZoom(Math.max(currentZoom, 2.2)),
+    centerX: clampCenter(node.x),
+    centerY: clampCenter(node.y),
   };
 }
 
@@ -114,17 +207,15 @@ export function getCustomerRadiusPx(
   demand: number,
   vp: ViewportTransform,
 ): number {
-  const baseScale = Math.max(0.62, Math.min(1.2, vp.scale / 0.55));
+  const baseScale = Math.max(0.75, Math.min(1.25, vp.scale / 0.55));
   const safeDemand = Math.max(0, demand);
   const rawRadius = (9.5 + Math.sqrt(safeDemand) * 2.4) * baseScale;
-  const minR = vp.cssWidth < 460 ? 6.8 : 8.5;
-  return Math.max(minR, Math.min(20, rawRadius));
+  return Math.max(8.5, Math.min(22, rawRadius));
 }
 
 export function getDepotHalfSizePx(vp: ViewportTransform): number {
-  const baseScale = Math.max(0.65, Math.min(1.2, vp.scale / 0.55));
-  const minHalf = vp.cssWidth < 460 ? 9.5 : 12;
-  return Math.max(minHalf, Math.min(18, 14 * baseScale));
+  const baseScale = Math.max(0.8, Math.min(1.25, vp.scale / 0.55));
+  return Math.max(12, Math.min(20, 14 * baseScale));
 }
 
 /** 命中检测：优先检测仓库与上层客户节点 */
@@ -218,7 +309,7 @@ function drawArrowHead(
   angle: number,
   size: number,
   fillColor: string,
-  strokeColor = '#ffffff',
+  strokeColor = '#020617',
 ) {
   ctx.save();
   ctx.translate(x, y);
@@ -336,6 +427,8 @@ export class VrpCanvasRenderer {
       canvas.clientWidth || 600,
       canvas.clientHeight || 600,
       typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      24,
+      initialState.camera ?? DEFAULT_CAMERA,
     );
     this.syncResolution(
       this.viewport.cssWidth,
@@ -374,16 +467,36 @@ export class VrpCanvasRenderer {
       this.canvas.height = targetH;
     }
 
-    const paddingPx = safeW < 460 ? 12 : 24;
-    this.viewport = computeViewportTransform(safeW, safeH, safeDpr, paddingPx);
+    this.viewport = computeViewportTransform(
+      safeW,
+      safeH,
+      safeDpr,
+      24,
+      this.state.camera ?? DEFAULT_CAMERA,
+    );
     this.render();
     return this.viewport;
   }
 
   public setState(nextState: Partial<CanvasRenderState>): void {
+    const prevCam = this.state.camera;
     this.state = { ...this.state, ...nextState };
     if (nextState.animationProgress !== undefined) {
       this.animProgress = Math.max(0, Math.min(1, nextState.animationProgress));
+    }
+    const nextCam = this.state.camera ?? DEFAULT_CAMERA;
+    if (
+      prevCam?.zoom !== nextCam.zoom ||
+      prevCam?.centerX !== nextCam.centerX ||
+      prevCam?.centerY !== nextCam.centerY
+    ) {
+      this.viewport = computeViewportTransform(
+        this.viewport.cssWidth,
+        this.viewport.cssHeight,
+        this.viewport.dpr,
+        24,
+        nextCam,
+      );
     }
     this.render();
   }
@@ -519,17 +632,17 @@ export class VrpCanvasRenderer {
     ctx: CanvasRenderingContext2D,
     vp: ViewportTransform,
   ): void {
-    ctx.fillStyle = '#f1f5f9';
+    ctx.fillStyle = '#020617';
     ctx.fillRect(0, 0, vp.cssWidth, vp.cssHeight);
 
     const stageSize = LOGICAL_EXTENT * vp.scale;
 
-    // 逻辑舞台白色底板与微阴影
+    // 逻辑舞台深色底板与微阴影
     ctx.save();
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.06)';
-    ctx.shadowBlur = 14;
-    ctx.shadowOffsetY = 3;
-    ctx.fillStyle = '#ffffff';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 4;
+    ctx.fillStyle = '#0b1120';
     ctx.fillRect(vp.offsetX, vp.offsetY, stageSize, stageSize);
     ctx.restore();
 
@@ -539,7 +652,7 @@ export class VrpCanvasRenderer {
     ctx.clip();
 
     // 50 单位次级网格
-    ctx.strokeStyle = '#f8fafc';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let u = 50; u < LOGICAL_EXTENT; u += 100) {
@@ -552,7 +665,7 @@ export class VrpCanvasRenderer {
     ctx.stroke();
 
     // 100 单位主网格
-    ctx.strokeStyle = '#e2e8f0';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let u = 100; u < LOGICAL_EXTENT; u += 100) {
@@ -568,7 +681,7 @@ export class VrpCanvasRenderer {
     // 500 中轴虚线
     const center = logicalToCanvas(500, 500, vp);
     ctx.save();
-    ctx.strokeStyle = '#cbd5e1';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
     ctx.lineWidth = 1.2;
     ctx.setLineDash([5, 5]);
     ctx.beginPath();
@@ -580,7 +693,7 @@ export class VrpCanvasRenderer {
     ctx.restore();
 
     // 坐标刻度标注
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = '#64748b';
     ctx.font = '500 10px ui-sans-serif, system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
@@ -598,8 +711,8 @@ export class VrpCanvasRenderer {
     ctx.restore();
 
     // 舞台外边框
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.2;
     ctx.strokeRect(vp.offsetX, vp.offsetY, stageSize, stageSize);
   }
 
@@ -610,11 +723,11 @@ export class VrpCanvasRenderer {
     nodeMap: ReadonlyMap<string, VrpNode>,
   ): void {
     ctx.save();
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.8;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    ctx.globalAlpha = 0.65;
+    ctx.globalAlpha = 0.55;
     ctx.setLineDash([6, 5]);
 
     for (const route of baseline.routes) {
@@ -657,23 +770,23 @@ export class VrpCanvasRenderer {
       const isDimmed = activeHighlight !== null && !isHighlighted;
 
       ctx.save();
-      ctx.globalAlpha = isDimmed ? 0.18 : 1;
+      ctx.globalAlpha = isDimmed ? 0.16 : 1;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
 
-      // 白色外描边增强重叠可读性
+      // 深色外描边增强暗色底图下的重叠可读性
       ctx.beginPath();
       ctx.moveTo(pts[0].cx, pts[0].cy);
       for (let i = 1; i < pts.length; i++) {
         ctx.lineTo(pts[i].cx, pts[i].cy);
       }
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = isHighlighted ? 8 : 5.5;
+      ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
+      ctx.lineWidth = isHighlighted ? 8.5 : 6;
       ctx.stroke();
 
       // 车次主色实线
       ctx.strokeStyle = route.color;
-      ctx.lineWidth = isHighlighted ? 4.4 : 2.8;
+      ctx.lineWidth = isHighlighted ? 4.4 : 2.6;
       ctx.stroke();
 
       // 线段中点方向箭头
@@ -692,6 +805,7 @@ export class VrpCanvasRenderer {
           angle,
           isHighlighted ? 7.5 : 6,
           route.color,
+          '#020617',
         );
       }
 
@@ -723,7 +837,7 @@ export class VrpCanvasRenderer {
       ctx.beginPath();
       ctx.arc(pose.cx, pose.cy, 13, 0, Math.PI * 2);
       ctx.fillStyle = route.color;
-      ctx.globalAlpha = isDimmed ? 0.08 : 0.22;
+      ctx.globalAlpha = isDimmed ? 0.08 : 0.26;
       ctx.fill();
 
       ctx.globalAlpha = isDimmed ? 0.25 : 1;
@@ -734,7 +848,7 @@ export class VrpCanvasRenderer {
       ctx.rotate(pose.angle);
 
       ctx.fillStyle = route.color;
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = '#020617';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.roundRect(-9, -6, 18, 12, 3);
@@ -753,9 +867,9 @@ export class VrpCanvasRenderer {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
       ctx.lineWidth = 3;
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = '#020617';
       ctx.strokeText(`V${route.vehicleIndex + 1}`, pose.cx, pose.cy - 13);
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = '#f8fafc';
       ctx.fillText(`V${route.vehicleIndex + 1}`, pose.cx, pose.cy - 13);
 
       ctx.restore();
@@ -783,12 +897,25 @@ export class VrpCanvasRenderer {
     for (const node of sortedNodes) {
       const pos = logicalToCanvas(node.x, node.y, vp);
       const isSelected = this.state.selectedNodeId === node.id;
+      const isLocated = this.state.locatedNodeId === node.id;
       const isHovered = this.state.hoveredNodeId === node.id;
       const unservedReason =
         node.type === 'customer' ? unservedReasonMap.get(node.id) ?? null : null;
 
       if (node.type === 'depot') {
         const half = getDepotHalfSizePx(vp);
+
+        if (isLocated) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(pos.cx, pos.cy, half + 12, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+          ctx.fill();
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+          ctx.restore();
+        }
 
         if (isSelected || isHovered) {
           ctx.save();
@@ -800,7 +927,7 @@ export class VrpCanvasRenderer {
             (half + 5) * 2,
             8,
           );
-          ctx.strokeStyle = '#2563eb';
+          ctx.strokeStyle = '#38bdf8';
           ctx.lineWidth = 2.2;
           ctx.setLineDash([4, 3]);
           ctx.stroke();
@@ -809,12 +936,12 @@ export class VrpCanvasRenderer {
 
         // 方形仓库标识
         ctx.save();
-        ctx.shadowColor = 'rgba(15, 23, 42, 0.16)';
-        ctx.shadowBlur = 6;
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+        ctx.shadowBlur = 8;
         ctx.shadowOffsetY = 2;
         ctx.fillStyle = '#f59e0b';
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#020617';
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.roundRect(pos.cx - half, pos.cy - half, half * 2, half * 2, 6);
         ctx.fill();
@@ -840,13 +967,13 @@ export class VrpCanvasRenderer {
 
         // 仓库名称标签
         ctx.save();
-        ctx.font = `700 ${vp.cssWidth < 460 ? 10.5 : 11.5}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.font = '700 11.5px ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.lineWidth = 3.5;
-        ctx.strokeStyle = '#ffffff';
+        ctx.strokeStyle = '#020617';
         ctx.strokeText(node.label, pos.cx, pos.cy + half + 4);
-        ctx.fillStyle = '#78350f';
+        ctx.fillStyle = '#fcd34d';
         ctx.fillText(node.label, pos.cx, pos.cy + half + 4);
         ctx.restore();
         continue;
@@ -855,14 +982,27 @@ export class VrpCanvasRenderer {
       // 客户节点
       const radius = getCustomerRadiusPx(node.demand, vp);
 
+      // 点击告警定位脉冲圈
+      if (isLocated) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(pos.cx, pos.cy, radius + 12, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
+        ctx.fill();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // 分类未分配告警环：overload 用深红实线光环，fleet_limit 用琥珀虚线圈
       if (unservedReason === 'overload') {
         ctx.save();
         ctx.beginPath();
         ctx.arc(pos.cx, pos.cy, radius + 5, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(220, 38, 38, 0.16)';
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
         ctx.fill();
-        ctx.strokeStyle = '#ef4444';
+        ctx.strokeStyle = '#f87171';
         ctx.lineWidth = 2.2;
         ctx.stroke();
         ctx.restore();
@@ -870,9 +1010,9 @@ export class VrpCanvasRenderer {
         ctx.save();
         ctx.beginPath();
         ctx.arc(pos.cx, pos.cy, radius + 5, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
         ctx.fill();
-        ctx.strokeStyle = '#f59e0b';
+        ctx.strokeStyle = '#fbbf24';
         ctx.lineWidth = 2.2;
         ctx.setLineDash([4.5, 3.5]);
         ctx.stroke();
@@ -883,7 +1023,7 @@ export class VrpCanvasRenderer {
         ctx.save();
         ctx.beginPath();
         ctx.arc(pos.cx, pos.cy, radius + 4, 0, Math.PI * 2);
-        ctx.strokeStyle = '#2563eb';
+        ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 2.2;
         ctx.stroke();
         ctx.restore();
@@ -899,24 +1039,29 @@ export class VrpCanvasRenderer {
             ? '#d97706'
             : '#1e293b';
       ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle =
+        unservedReason === 'overload'
+          ? '#fecaca'
+          : unservedReason === 'fleet_limit'
+            ? '#fde68a'
+            : '#cbd5e1';
       ctx.stroke();
       ctx.restore();
 
       // 客户圆圈中心显示需求量数字
-      const fontSize = radius >= 13 ? 10.5 : radius >= 9 ? 9.5 : 8.5;
+      const fontSize = radius >= 13 ? 10.5 : 9.5;
       ctx.save();
       ctx.font = `700 ${fontSize}px ui-sans-serif, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = '#f8fafc';
       ctx.fillText(formatDemandLabel(node.demand), pos.cx, pos.cy + 0.5);
       ctx.restore();
 
       // 单点超载右上角加红色 `!` 警戒角标，强化与缺车的视觉区分
       if (unservedReason === 'overload') {
-        const badgeR = radius >= 10 ? 5.2 : 4.4;
+        const badgeR = radius >= 10 ? 5.2 : 4.6;
         const bx = pos.cx + radius * 0.72;
         const by = pos.cy - radius * 0.72;
         ctx.save();

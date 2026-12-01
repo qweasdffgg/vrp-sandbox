@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { solveClarkeWright2Opt } from '../../algorithms/clarkeWright2Opt';
 import { solveNearestNeighbor } from '../../algorithms/nearestNeighbor';
 import {
+  DEFAULT_CAMERA,
   canvasToLogical,
   computeViewportTransform,
+  focusCameraOnNode,
   hitTestNode,
   hitTestRoute,
   logicalToCanvas,
+  panCameraByPixels,
+  zoomCameraAtPoint,
 } from '../../canvas/renderer';
 import {
   PRESET_SCENARIOS,
@@ -130,5 +134,34 @@ describe('Canvas Viewport Transform & Hit Testing', () => {
     const back3 = canvasToLogical(p3.cx, p3.cy, vp3, true);
     expect(back3.x).toBeCloseTo(312.4, 1);
     expect(back3.y).toBeCloseTo(688.9, 1);
+  });
+
+  it('supports cursor-anchored wheel zoom, pixel panning, and node focus across HiDPI', () => {
+    const vp = computeViewportTransform(900, 680, 2, 24, DEFAULT_CAMERA);
+    const cursorPx = { cx: 610, cy: 240 };
+    const anchorBefore = canvasToLogical(cursorPx.cx, cursorPx.cy, vp, false);
+
+    const zoomedCam = zoomCameraAtPoint(
+      DEFAULT_CAMERA,
+      cursorPx.cx,
+      cursorPx.cy,
+      1.6,
+      vp,
+    );
+    expect(zoomedCam.zoom).toBeCloseTo(1.6, 3);
+
+    const vpZoomed = computeViewportTransform(900, 680, 2, 24, zoomedCam);
+    const anchorAfter = canvasToLogical(cursorPx.cx, cursorPx.cy, vpZoomed, false);
+    expect(anchorAfter.x).toBeCloseTo(anchorBefore.x, 1);
+    expect(anchorAfter.y).toBeCloseTo(anchorBefore.y, 1);
+
+    const panned = panCameraByPixels(zoomedCam, 80, -40, vpZoomed);
+    expect(panned.centerX).toBeLessThan(zoomedCam.centerX);
+    expect(panned.centerY).toBeGreaterThan(zoomedCam.centerY);
+
+    const focused = focusCameraOnNode({ x: 185, y: 820 }, 1);
+    expect(focused.zoom).toBeCloseTo(2.2, 4);
+    expect(focused.centerX).toBe(185);
+    expect(focused.centerY).toBe(820);
   });
 });

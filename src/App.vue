@@ -7,29 +7,24 @@ import {
   toRaw,
   watch,
 } from 'vue';
-import {
-  BarChart3,
-  BookOpen,
-  Compass,
-  Cpu,
-  Pause,
-  Play,
-  RotateCcw,
-  SlidersHorizontal,
-  Table2,
-  Truck,
-} from 'lucide-vue-next';
+import { Minus, Plus, Trash2, X } from 'lucide-vue-next';
 import {
   getOptimizationShortLabel,
   solveClarkeWright2Opt,
 } from './algorithms/clarkeWright2Opt';
 import { solveNearestNeighbor } from './algorithms/nearestNeighbor';
+import {
+  DEFAULT_CAMERA,
+  focusCameraOnNode,
+  type CanvasCamera,
+} from './canvas/renderer';
 import AlgorithmModal from './components/AlgorithmModal.vue';
 import ControlPanel from './components/ControlPanel.vue';
+import DesktopViewportGuard from './components/DesktopViewportGuard.vue';
 import InsightBanner from './components/InsightBanner.vue';
 import KpiDashboard from './components/KpiDashboard.vue';
 import OnboardingTour from './components/OnboardingTour.vue';
-import RouteTable from './components/RouteTable.vue';
+import TopToolbar from './components/TopToolbar.vue';
 import VrpCanvas from './components/VrpCanvas.vue';
 import {
   PRESET_SCENARIOS,
@@ -55,7 +50,8 @@ import {
   type VrpWorkerResponse,
 } from './workers/vrp.worker';
 
-const ONBOARDING_STORAGE_KEY = 'vrp_sandbox_onboarding_seen_v1';
+const ONBOARDING_STORAGE_KEY = 'vrp_sandbox_desktop_onboarding_v2';
+const MIN_DESKTOP_WIDTH = 1024;
 
 // 默认载入场景 3：多聚类工业园区配送
 const DEFAULT_SCENARIO = PRESET_SCENARIOS[2];
@@ -68,11 +64,17 @@ function cloneConfig(cfg: VehicleConfig): VehicleConfig {
   return { ...toRaw(cfg) };
 }
 
+const viewportWidth = ref<number>(
+  typeof window !== 'undefined' ? window.innerWidth : 1440,
+);
+const isDesktopViewportSupported = computed(
+  () => viewportWidth.value >= MIN_DESKTOP_WIDTH,
+);
+
 const activeScenarioId = ref<string>(DEFAULT_SCENARIO.id);
 const activeScenarioName = ref<string>(DEFAULT_SCENARIO.name);
 const nodes = ref<VrpNode[]>(cloneNodes(DEFAULT_SCENARIO.nodes));
 const config = ref<VehicleConfig>(cloneConfig(DEFAULT_SCENARIO.config));
-
 const optimizationLevel = ref<OptimizationLevel>('cw_2opt_ls');
 const optimizationShortLabel = computed(() =>
   getOptimizationShortLabel(optimizationLevel.value),
@@ -97,15 +99,32 @@ const workerComputeTimeMs = ref<number>(
 );
 const isComputing = ref<boolean>(false);
 
-const viewMode = ref<CanvasViewMode>('compare');
+// 桌面工作台默认以「左右分屏同步对比」开启
+const viewMode = ref<CanvasViewMode>('split');
+const sharedCamera = ref<CanvasCamera>({ ...DEFAULT_CAMERA });
+const rightPanelCollapsed = ref<boolean>(false);
+
 const selectedNodeId = ref<string | null>(null);
-const selectedVehicleIndex = ref<number | null>(null);
+const locatedNodeId = ref<string | null>(null);
+const selectedRouteTarget = ref<{
+  scheme: 'optimized' | 'baseline';
+  vehicleIndex: number;
+} | null>(null);
+const hoveredRouteTarget = ref<{
+  scheme: 'optimized' | 'baseline';
+  vehicleIndex: number;
+} | null>(null);
+
 const animating = ref<boolean>(false);
 const animationSpeed = ref<number>(1);
-const mobileTab = ref<'controls' | 'kpi' | 'table'>('controls');
 const showAlgorithmModal = ref<boolean>(false);
 const showOnboarding = ref<boolean>(false);
 const randomSeed = ref<string>('2026');
+const ioNotice = ref<{ type: 'success' | 'error'; text: string } | null>(null);
+
+// 空格键状态：按住+左键拖拽平移，轻按立即运行重算
+const spaceKeyDown = ref<boolean>(false);
+let spacePanUsed = false;
 
 // 20 步撤销 / 重做历史栈
 const historyStack = ref<SandboxSnapshot[]>([]);
@@ -118,18 +137,26 @@ let dragStartState: {
 } | null = null;
 let lastEditBurstTime = 0;
 
-const canvasDesktopRef = ref<InstanceType<typeof VrpCanvas> | null>(null);
-const canvasMobileRef = ref<InstanceType<typeof VrpCanvas> | null>(null);
+const canvasSplitBaselineRef = ref<InstanceType<typeof VrpCanvas> | null>(null);
+const canvasSplitOptimizedRef = ref<InstanceType<typeof VrpCanvas> | null>(null);
+const canvasSingleRef = ref<InstanceType<typeof VrpCanvas> | null>(null);
+const workbenchRef = ref<HTMLDivElement | null>(null);
 
 let vrpWorker: Worker | null = null;
 let solveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let locatePulseTimer: ReturnType<typeof setTimeout> | null = null;
+let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 let latestRequestId = 0;
+
+const customerCount = computed(
+  () => nodes.value.filter((n) => n.type === 'customer').length,
+);
 
 const selectedNode = computed(
   () => nodes.value.find((n) => n.id === selectedNodeId.value) ?? null,
 );
 
-const activeCanvasSolution = computed<VrpSolution>(() =>
+const activeSingleSolution = computed<VrpSolution>(() =>
   viewMode.value === 'baseline'
     ? baselineSolution.value
     : optimizedSolution.value,
@@ -137,6 +164,22 @@ const activeCanvasSolution = computed<VrpSolution>(() =>
 
 const activeBaselineOverlay = computed<VrpSolution | null>(() =>
   viewMode.value === 'compare' ? baselineSolution.value : null,
+);
+
+const zoomPercent = computed(() => Math.round(sharedCamera.value.zoom * 100));
+
+const isDefaultCamera = computed(
+  () =>
+    Math.abs(sharedCamera.value.zoom - 1) < 0.01 &&
+    Math.abs(sharedCamera.value.centerX - 500) < 0.5 &&
+    Math.abs(sharedCamera.value.centerY - 500) < 0.5,
+);
+
+const canAnimate = computed(() =>
+  viewMode.value === 'split'
+    ? optimizedSolution.value.routes.length > 0 ||
+      baselineSolution.value.routes.length > 0
+    : activeSingleSolution.value.routes.length > 0,
 );
 
 function captureSnapshot(): SandboxSnapshot {
@@ -172,7 +215,8 @@ function applySnapshot(snapshot: SandboxSnapshot) {
   ) {
     selectedNodeId.value = null;
   }
-  selectedVehicleIndex.value = null;
+  selectedRouteTarget.value = null;
+  hoveredRouteTarget.value = null;
 }
 
 function handleUndo() {
@@ -195,6 +239,11 @@ function handleRedo() {
   scheduleSolve(true);
 }
 
+function handleResetCamera() {
+  sharedCamera.value = { ...DEFAULT_CAMERA };
+  locatedNodeId.value = null;
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -207,35 +256,105 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function handleGlobalKeydown(event: KeyboardEvent) {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-  if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) {
+  if (!isDesktopViewportSupported.value) return;
+  if (
+    isEditableTarget(event.target) ||
+    isEditableTarget(document.activeElement)
+  ) {
+    if (event.key === 'Escape' || event.code === 'Escape') {
+      event.preventDefault();
+      if (event.target instanceof HTMLElement) {
+        event.target.blur();
+      }
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      workbenchRef.value?.focus({ preventScroll: true });
+    }
     return;
   }
-  const key = event.key.toLowerCase();
-  const isUndoKey = !event.shiftKey && key === 'z';
-  const isRedoKey = (event.shiftKey && key === 'z') || (!event.shiftKey && key === 'y');
 
-  if (isUndoKey && historyStack.value.length > 0) {
+  const key = event.key.toLowerCase();
+
+  // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const isUndoKey = !event.shiftKey && key === 'z';
+    const isRedoKey =
+      (event.shiftKey && key === 'z') || (!event.shiftKey && key === 'y');
+
+    if (isUndoKey && historyStack.value.length > 0) {
+      event.preventDefault();
+      handleUndo();
+    } else if (isRedoKey && redoStack.value.length > 0) {
+      event.preventDefault();
+      handleRedo();
+    }
+    return;
+  }
+
+  if (showAlgorithmModal.value || event.altKey) return;
+
+  // R：复位画布视角
+  if (key === 'r' && !event.shiftKey) {
     event.preventDefault();
-    handleUndo();
-  } else if (isRedoKey && redoStack.value.length > 0) {
+    handleResetCamera();
+    return;
+  }
+
+  // Delete / Backspace：删除当前选中客户点
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (selectedNode.value && selectedNode.value.type === 'customer') {
+      event.preventDefault();
+      handleDeleteNode(selectedNode.value.id);
+    }
+    return;
+  }
+
+  // Space：按住+左键拖拽平移，轻按立即运行/重算
+  if (event.code === 'Space') {
     event.preventDefault();
-    handleRedo();
+    if (!event.repeat) {
+      spaceKeyDown.value = true;
+      spacePanUsed = false;
+    }
   }
 }
 
+function handleGlobalKeyup(event: KeyboardEvent) {
+  if (event.code !== 'Space') return;
+  if (!spaceKeyDown.value) return;
+  spaceKeyDown.value = false;
+  if (
+    !spacePanUsed &&
+    isDesktopViewportSupported.value &&
+    !showAlgorithmModal.value &&
+    !isEditableTarget(event.target) &&
+    !isEditableTarget(document.activeElement)
+  ) {
+    scheduleSolve(true);
+  }
+  spacePanUsed = false;
+}
+
+function handleWindowBlur() {
+  spaceKeyDown.value = false;
+  spacePanUsed = false;
+}
+
+function handleWindowResize() {
+  viewportWidth.value = window.innerWidth;
+}
+
 watch(viewMode, () => {
-  selectedVehicleIndex.value = null;
+  selectedRouteTarget.value = null;
+  hoveredRouteTarget.value = null;
 });
 
-watch(
-  () => activeCanvasSolution.value.routes.length,
-  (len) => {
-    if (len === 0 && animating.value) {
-      animating.value = false;
-    }
-  },
-);
+watch(canAnimate, (available) => {
+  if (!available && animating.value) {
+    animating.value = false;
+  }
+});
 
 function dispatchWorkerSolve() {
   const reqId = ++latestRequestId;
@@ -298,7 +417,10 @@ onMounted(() => {
     showOnboarding.value = false;
   }
 
-  window.addEventListener('keydown', handleGlobalKeydown);
+  window.addEventListener('resize', handleWindowResize);
+  document.addEventListener('keydown', handleGlobalKeydown, true);
+  window.addEventListener('keyup', handleGlobalKeyup);
+  window.addEventListener('blur', handleWindowBlur);
 
   if (typeof Worker !== 'undefined') {
     vrpWorker = new Worker(
@@ -319,24 +441,25 @@ onMounted(() => {
       isComputing.value = false;
     };
   }
-
-  // 首屏同步计算已就绪，Worker 初始化后静默待命响应后续交互
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleGlobalKeydown);
+  window.removeEventListener('resize', handleWindowResize);
+  document.removeEventListener('keydown', handleGlobalKeydown, true);
+  window.removeEventListener('keyup', handleGlobalKeyup);
+  window.removeEventListener('blur', handleWindowBlur);
   if (solveDebounceTimer !== null) {
     clearTimeout(solveDebounceTimer);
+  }
+  if (locatePulseTimer !== null) {
+    clearTimeout(locatePulseTimer);
+  }
+  if (noticeTimer !== null) {
+    clearTimeout(noticeTimer);
   }
   vrpWorker?.terminate();
   vrpWorker = null;
 });
-
-function handleUpdateOptimizationLevel(level: OptimizationLevel) {
-  optimizationLevel.value = level;
-  selectedVehicleIndex.value = null;
-  scheduleSolve(true);
-}
 
 function handleDismissOnboarding() {
   showOnboarding.value = false;
@@ -345,6 +468,17 @@ function handleDismissOnboarding() {
   } catch {
     // 忽略隐私模式存储异常
   }
+}
+
+function handleIoNotice(notice: { type: 'success' | 'error'; text: string }) {
+  ioNotice.value = notice;
+  if (noticeTimer !== null) {
+    clearTimeout(noticeTimer);
+  }
+  noticeTimer = setTimeout(() => {
+    ioNotice.value = null;
+    noticeTimer = null;
+  }, 4500);
 }
 
 function handleSelectScenario(id: string) {
@@ -356,7 +490,10 @@ function handleSelectScenario(id: string) {
   nodes.value = cloneNodes(preset.nodes);
   config.value = cloneConfig(preset.config);
   selectedNodeId.value = null;
-  selectedVehicleIndex.value = null;
+  locatedNodeId.value = null;
+  selectedRouteTarget.value = null;
+  hoveredRouteTarget.value = null;
+  sharedCamera.value = { ...DEFAULT_CAMERA };
   scheduleSolve(true);
 }
 
@@ -373,7 +510,10 @@ function handleGenerateRandom(payload: { customerCount: number; seed: string }) 
   nodes.value = cloneNodes(generated.nodes);
   config.value = cloneConfig(generated.config);
   selectedNodeId.value = null;
-  selectedVehicleIndex.value = null;
+  locatedNodeId.value = null;
+  selectedRouteTarget.value = null;
+  hoveredRouteTarget.value = null;
+  sharedCamera.value = { ...DEFAULT_CAMERA };
   scheduleSolve(true);
 }
 
@@ -382,6 +522,13 @@ function handleResetScenario() {
     PRESET_SCENARIOS.find((p) => p.id === activeScenarioId.value) ??
     DEFAULT_SCENARIO;
   handleSelectScenario(preset.id);
+}
+
+function handleUpdateOptimizationLevel(level: OptimizationLevel) {
+  optimizationLevel.value = level;
+  selectedRouteTarget.value = null;
+  hoveredRouteTarget.value = null;
+  scheduleSolve(true);
 }
 
 function handleUpdateConfig(nextConfig: VehicleConfig) {
@@ -462,6 +609,15 @@ function handleUpdateNode(payload: {
   scheduleSolve(false);
 }
 
+function stepSelectedNodeDemand(delta: number) {
+  if (!selectedNode.value || selectedNode.value.type !== 'customer') return;
+  const next = Math.max(
+    0,
+    Math.round((selectedNode.value.demand + delta) * 10) / 10,
+  );
+  handleUpdateNode({ id: selectedNode.value.id, demand: next });
+}
+
 function handleDeleteNode(id: string) {
   recordUndoSnapshot();
   nodes.value = nodes.value.filter(
@@ -470,18 +626,33 @@ function handleDeleteNode(id: string) {
   if (selectedNodeId.value === id) {
     selectedNodeId.value = null;
   }
+  if (locatedNodeId.value === id) {
+    locatedNodeId.value = null;
+  }
   scheduleSolve(false);
 }
 
-function handleSelectNodeById(id: string) {
-  selectedNodeId.value = id;
-  mobileTab.value = 'controls';
+function handleLocateNode(id: string) {
+  const target = nodes.value.find((n) => n.id === id);
+  if (!target) return;
+  selectedNodeId.value = target.id;
+  locatedNodeId.value = target.id;
+  sharedCamera.value = focusCameraOnNode(target, sharedCamera.value.zoom);
+
+  if (locatePulseTimer !== null) {
+    clearTimeout(locatePulseTimer);
+  }
+  locatePulseTimer = setTimeout(() => {
+    locatedNodeId.value = null;
+    locatePulseTimer = null;
+  }, 2800);
 }
 
 function handleResetAnimation() {
   animating.value = false;
-  canvasDesktopRef.value?.resetAnimation();
-  canvasMobileRef.value?.resetAnimation();
+  canvasSplitBaselineRef.value?.resetAnimation();
+  canvasSplitOptimizedRef.value?.resetAnimation();
+  canvasSingleRef.value?.resetAnimation();
 }
 
 function handleImportScenario(payload: {
@@ -497,230 +668,341 @@ function handleImportScenario(payload: {
     config.value = { ...config.value, ...payload.config };
   }
   selectedNodeId.value = null;
-  selectedVehicleIndex.value = null;
+  locatedNodeId.value = null;
+  selectedRouteTarget.value = null;
+  hoveredRouteTarget.value = null;
+  sharedCamera.value = { ...DEFAULT_CAMERA };
   scheduleSolve(true);
 }
 </script>
 
 <template>
-  <div class="min-h-screen overflow-x-hidden bg-slate-100 text-slate-900">
-    <!-- 顶部控制台导航栏 -->
-    <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-xs sm:px-4">
-      <div class="mx-auto flex max-w-[1600px] items-center justify-between gap-2">
-        <div class="flex min-w-0 items-center gap-2 sm:gap-2.5">
-          <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs sm:h-9 sm:w-9">
-            <Truck class="h-4 w-4 sm:h-5 sm:w-5" />
-          </div>
-          <div class="min-w-0">
-            <div class="flex items-center gap-2">
-              <h1 class="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base">
-                <span class="sm:hidden">智途 VRP</span>
-                <span class="hidden sm:inline">智途 VRP · 物流配送调度控制台</span>
-              </h1>
-              <span class="hidden shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 sm:inline-flex">
-                {{ activeScenarioName }}
-              </span>
-            </div>
-            <p class="hidden text-[11px] text-slate-500 sm:block">
-              Web Worker 后台异步求解 · 最近邻基准 vs {{ optimizationShortLabel }} 实时对比
-            </p>
-          </div>
-        </div>
+  <!-- 窄屏守卫：视口宽度 < 1024px 时全屏提示桌面端大屏使用 -->
+  <DesktopViewportGuard
+    v-if="!isDesktopViewportSupported"
+    :viewport-width="viewportWidth"
+  />
 
-        <div class="flex shrink-0 items-center gap-1.5 text-xs sm:gap-2">
-          <span
-            class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 tabular-nums sm:gap-1.5 sm:px-2.5"
-          >
-            <Cpu
-              :class="[
-                'h-3.5 w-3.5 shrink-0',
-                isComputing ? 'animate-spin text-indigo-600' : 'text-emerald-600',
-              ]"
-            />
-            <span class="sm:hidden">
-              {{ isComputing ? '...' : `${workerComputeTimeMs.toFixed(1)}ms` }}
-            </span>
-            <span class="hidden sm:inline">
-              {{ isComputing ? '计算中...' : `Worker ${workerComputeTimeMs.toFixed(1)} ms` }}
-            </span>
-          </span>
+  <!-- 100vh 锁定暗色高密度桌面工作台（无整页滚动） -->
+  <div
+    v-else
+    ref="workbenchRef"
+    tabindex="-1"
+    data-testid="desktop-workbench"
+    class="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100 outline-none"
+  >
+    <!-- 顶部单行紧凑工具栏 -->
+    <TopToolbar
+      :presets="PRESET_SCENARIOS"
+      :active-scenario-id="activeScenarioId"
+      :active-scenario-name="activeScenarioName"
+      :customer-count="customerCount"
+      :optimization-level="optimizationLevel"
+      :view-mode="viewMode"
+      :is-computing="isComputing"
+      :worker-compute-time-ms="workerComputeTimeMs"
+      :animating="animating"
+      :animation-speed="animationSpeed"
+      :can-animate="canAnimate"
+      :can-undo="historyStack.length > 0"
+      :undo-count="historyStack.length"
+      :can-redo="redoStack.length > 0"
+      :redo-count="redoStack.length"
+      :right-panel-collapsed="rightPanelCollapsed"
+      :nodes="nodes"
+      :config="config"
+      :export-solution="activeSingleSolution"
+      @select-scenario="handleSelectScenario"
+      @reset-scenario="handleResetScenario"
+      @update:optimization-level="handleUpdateOptimizationLevel"
+      @update:view-mode="viewMode = $event"
+      @run-solve="scheduleSolve(true)"
+      @update:animating="animating = $event"
+      @update:animation-speed="animationSpeed = $event"
+      @reset-animation="handleResetAnimation"
+      @undo="handleUndo"
+      @redo="handleRedo"
+      @import-scenario="handleImportScenario"
+      @io-notice="handleIoNotice"
+      @open-algorithm-modal="showAlgorithmModal = true"
+      @open-onboarding="showOnboarding = true"
+      @toggle-right-panel="rightPanelCollapsed = !rightPanelCollapsed"
+    />
 
-          <button
-            type="button"
-            title="新手引导"
-            aria-label="新手引导"
-            @click="showOnboarding = true"
-            class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 sm:px-2.5 sm:text-xs"
-          >
-            <Compass class="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-            <span class="hidden md:inline">新手引导</span>
-          </button>
-
-          <button
-            type="button"
-            @click="showAlgorithmModal = true"
-            class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100 sm:gap-1.5 sm:px-3 sm:text-xs"
-          >
-            <BookOpen class="h-3.5 w-3.5 shrink-0" />
-            <span>算法说明</span>
-          </button>
-
-          <a
-            href="https://github.com/qweasdffgg/vrp-sandbox"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="GitHub 源码仓库"
-            aria-label="查看 GitHub 源码"
-            class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
-          >
-            <svg class="h-4 w-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill-rule="evenodd"
-                clip-rule="evenodd"
-                d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
-              />
-            </svg>
-          </a>
-        </div>
-      </div>
-    </header>
-
-    <!-- 桌面端布局 (>= lg) -->
-    <div class="mx-auto hidden max-w-[1600px] gap-4 p-4 lg:flex">
-      <!-- 左侧参数控制栏 -->
-      <aside class="w-80 shrink-0 xl:w-[340px]">
+    <!-- 三栏工作台主体（各自独立局部滚动，画布零滚动） -->
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <!-- 左侧固定参数与绘图控制栏（300px） -->
+      <aside
+        class="workbench-scroll h-full w-[300px] shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/65 p-3"
+      >
         <ControlPanel
-          :presets="PRESET_SCENARIOS"
-          :active-scenario-id="activeScenarioId"
           :config="config"
           :nodes="nodes"
           :selected-node="selectedNode"
-          :unserved-clients="activeCanvasSolution.unservedClients"
           :random-seed="randomSeed"
-          :optimization-level="optimizationLevel"
-          :view-mode="viewMode"
-          :animating="animating"
-          :animation-speed="animationSpeed"
-          :can-animate="activeCanvasSolution.routes.length > 0"
-          @select-scenario="handleSelectScenario"
           @generate-random="handleGenerateRandom"
           @update:random-seed="randomSeed = $event"
-          @update:optimization-level="handleUpdateOptimizationLevel"
-          @reset-scenario="handleResetScenario"
           @update:config="handleUpdateConfig"
-          @update:view-mode="viewMode = $event"
-          @update:animating="animating = $event"
-          @update:animation-speed="animationSpeed = $event"
-          @reset-animation="handleResetAnimation"
           @update-node="handleUpdateNode"
           @delete-node="handleDeleteNode"
-          @select-node-by-id="handleSelectNodeById"
         />
       </aside>
 
-      <!-- 右侧主工作区：中间画布 + 右侧 KPI 看板 + 下方派车调度表 -->
-      <main class="min-w-0 flex-1 space-y-4">
-        <div class="grid grid-cols-12 gap-4">
-          <!-- 中间核心结论条 + 主画布 -->
-          <div class="col-span-12 space-y-2.5 xl:col-span-7">
-            <InsightBanner
-              :baseline-solution="baselineSolution"
-              :optimized-solution="optimizedSolution"
-              :unassigned-count="activeCanvasSolution.unassignedNodeIds.length"
-              :can-undo="historyStack.length > 0"
-              :undo-count="historyStack.length"
-              :can-redo="redoStack.length > 0"
-              :redo-count="redoStack.length"
-              @undo="handleUndo"
-              @redo="handleRedo"
-              @restore-scenario="handleResetScenario"
-            />
-
-            <div class="h-[520px] xl:h-[560px]">
-              <VrpCanvas
-                ref="canvasDesktopRef"
-                :nodes="nodes"
-                :solution="activeCanvasSolution"
-                :baseline-solution="activeBaselineOverlay"
-                :compare-mode="viewMode === 'compare'"
-                :optimization-short-label="optimizationShortLabel"
-                :selected-node-id="selectedNodeId"
-                :selected-vehicle-index="selectedVehicleIndex"
-                :animating="animating"
-                :animation-speed="animationSpeed"
-                :distance-scale="config.distanceScale"
-                :max-capacity="config.maxCapacity"
-                @add-node="handleAddNode"
-                @node-drag-start="handleNodeDragStart"
-                @update-node-position="handleUpdateNodePosition"
-                @node-drag-end="handleNodeDragEnd"
-                @update-node="handleUpdateNode"
-                @delete-node="handleDeleteNode"
-                @select-node="selectedNodeId = $event?.id ?? null"
-                @select-route="selectedVehicleIndex = $event"
-              />
-            </div>
-          </div>
-
-          <!-- 右侧 KPI 与 ECharts 对比看板 -->
-          <div class="col-span-12 xl:col-span-5">
-            <KpiDashboard
-              :baseline-solution="baselineSolution"
-              :optimized-solution="optimizedSolution"
-              :config="config"
-              :selected-vehicle-index="selectedVehicleIndex"
-              :view-mode="viewMode"
-              :optimization-short-label="optimizationShortLabel"
-              @select-route="selectedVehicleIndex = $event"
-            />
-          </div>
-        </div>
-
-        <!-- 下方派车调度表 -->
-        <RouteTable
-          :solution="activeCanvasSolution"
-          :nodes="nodes"
-          :config="config"
-          :scenario-name="activeScenarioName"
-          :selected-vehicle-index="selectedVehicleIndex"
-          :optimization-short-label="optimizationShortLabel"
-          @select-route="selectedVehicleIndex = $event"
-          @import-scenario="handleImportScenario"
-        />
-      </main>
-    </div>
-
-    <!-- 移动端布局 (< lg，适配 390px 宽屏：顶部固定画布 + 下方标签页) -->
-    <div class="flex flex-col lg:hidden">
-      <!-- 顶部固定画布区域 -->
-      <div class="sticky top-[53px] z-20 space-y-2 border-b border-slate-200 bg-slate-100 px-3 pt-2 pb-2">
+      <!-- 中央自适应主画布工作区 -->
+      <main
+        class="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-hidden bg-slate-950 p-3"
+      >
         <InsightBanner
           :baseline-solution="baselineSolution"
           :optimized-solution="optimizedSolution"
-          :unassigned-count="activeCanvasSolution.unassignedNodeIds.length"
-          :can-undo="historyStack.length > 0"
-          :undo-count="historyStack.length"
-          :can-redo="redoStack.length > 0"
-          :redo-count="redoStack.length"
-          @undo="handleUndo"
-          @redo="handleRedo"
-          @restore-scenario="handleResetScenario"
+          :unassigned-count="
+            viewMode === 'baseline'
+              ? baselineSolution.unassignedNodeIds.length
+              : optimizedSolution.unassignedNodeIds.length
+          "
+          :zoom-percent="zoomPercent"
+          :is-default-camera="isDefaultCamera"
+          :io-notice="ioNotice"
+          @reset-camera="handleResetCamera"
+          @dismiss-notice="ioNotice = null"
         />
 
-        <div class="h-[310px] sm:h-[360px]">
+        <!-- 分屏模式下的共用就地节点编辑条（避免左右双画布重复出现导致高度不对齐） -->
+        <div
+          v-if="viewMode === 'split' && selectedNode"
+          data-testid="inline-node-editor"
+          class="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-indigo-500/35 bg-indigo-950/60 px-3 py-1.5 text-[11px]"
+        >
+          <div class="flex min-w-0 flex-1 items-center gap-2">
+            <span
+              :class="[
+                'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold',
+                selectedNode.type === 'depot'
+                  ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                  : 'bg-indigo-600 text-white',
+              ]"
+            >
+              {{ selectedNode.id }}
+            </span>
+            <input
+              type="text"
+              aria-label="就地编辑节点名称"
+              :value="selectedNode.label"
+              @input="
+                handleUpdateNode({
+                  id: selectedNode.id,
+                  label: ($event.target as HTMLInputElement).value,
+                })
+              "
+              class="min-w-0 max-w-[180px] flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-400"
+            />
+            <span class="font-mono text-[10px] tabular-nums text-slate-400">
+              ({{ selectedNode.x.toFixed(0) }}, {{ selectedNode.y.toFixed(0) }})
+            </span>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-2">
+            <template v-if="selectedNode.type === 'customer'">
+              <span class="text-[10px] text-slate-400">需求</span>
+              <div class="inline-flex items-center overflow-hidden rounded border border-slate-700 bg-slate-900">
+                <button
+                  type="button"
+                  aria-label="减少需求"
+                  @click="stepSelectedNodeDemand(-0.5)"
+                  class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
+                >
+                  <Minus class="h-3 w-3" />
+                </button>
+                <input
+                  type="number"
+                  min="0"
+                  max="200"
+                  step="0.5"
+                  aria-label="就地编辑客户需求"
+                  :value="selectedNode.demand"
+                  @input="
+                    handleUpdateNode({
+                      id: selectedNode.id,
+                      demand: Math.max(
+                        0,
+                        Math.round(
+                          (Number(($event.target as HTMLInputElement).value) || 0) * 10,
+                        ) / 10,
+                      ),
+                    })
+                  "
+                  class="w-12 border-x border-slate-700 bg-slate-950 py-0.5 text-center text-[11px] font-bold tabular-nums text-slate-100 outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label="增加需求"
+                  @click="stepSelectedNodeDemand(0.5)"
+                  class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
+                >
+                  <Plus class="h-3 w-3" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                data-testid="inline-delete-node"
+                aria-label="删除选中客户"
+                @click="handleDeleteNode(selectedNode.id)"
+                class="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25"
+              >
+                <Trash2 class="h-3 w-3" />
+                <span>删除 (Del)</span>
+              </button>
+            </template>
+
+            <span v-else class="text-[10px] font-medium text-amber-300">
+              中心仓需求固定 0（可拖拽调整位置）
+            </span>
+
+            <button
+              type="button"
+              aria-label="关闭节点编辑"
+              @click="selectedNodeId = null"
+              class="rounded p-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <!-- 主画布舞台 -->
+        <div class="min-h-0 flex-1 overflow-hidden">
+          <!-- 左右分屏同步缩放/平移对比 -->
+          <div
+            v-if="viewMode === 'split'"
+            data-testid="split-canvas-grid"
+            class="grid h-full grid-cols-2 gap-2.5 overflow-hidden"
+          >
+            <VrpCanvas
+              ref="canvasSplitBaselineRef"
+              pane-title="基准 ·"
+              :nodes="nodes"
+              :solution="baselineSolution"
+              :compare-mode="false"
+              :optimization-short-label="optimizationShortLabel"
+              :camera="sharedCamera"
+              :space-pan-active="spaceKeyDown"
+              :selected-node-id="selectedNodeId"
+              :located-node-id="locatedNodeId"
+              :selected-vehicle-index="
+                selectedRouteTarget?.scheme === 'baseline'
+                  ? selectedRouteTarget.vehicleIndex
+                  : null
+              "
+              :hovered-vehicle-index="
+                hoveredRouteTarget?.scheme === 'baseline'
+                  ? hoveredRouteTarget.vehicleIndex
+                  : null
+              "
+              :animating="animating"
+              :animation-speed="animationSpeed"
+              :distance-scale="config.distanceScale"
+              :max-capacity="config.maxCapacity"
+              :show-inline-editor="false"
+              @update:camera="sharedCamera = $event"
+              @reset-camera="handleResetCamera"
+              @space-pan-used="spacePanUsed = true"
+              @add-node="handleAddNode"
+              @node-drag-start="handleNodeDragStart"
+              @update-node-position="handleUpdateNodePosition"
+              @node-drag-end="handleNodeDragEnd"
+              @update-node="handleUpdateNode"
+              @delete-node="handleDeleteNode"
+              @select-node="selectedNodeId = $event?.id ?? null"
+              @select-route="
+                selectedRouteTarget =
+                  $event === null ? null : { scheme: 'baseline', vehicleIndex: $event }
+              "
+              @hover-route="
+                hoveredRouteTarget =
+                  $event === null ? null : { scheme: 'baseline', vehicleIndex: $event }
+              "
+            />
+
+            <VrpCanvas
+              ref="canvasSplitOptimizedRef"
+              pane-title="优化 ·"
+              :nodes="nodes"
+              :solution="optimizedSolution"
+              :compare-mode="false"
+              :optimization-short-label="optimizationShortLabel"
+              :camera="sharedCamera"
+              :space-pan-active="spaceKeyDown"
+              :selected-node-id="selectedNodeId"
+              :located-node-id="locatedNodeId"
+              :selected-vehicle-index="
+                selectedRouteTarget?.scheme === 'optimized'
+                  ? selectedRouteTarget.vehicleIndex
+                  : null
+              "
+              :hovered-vehicle-index="
+                hoveredRouteTarget?.scheme === 'optimized'
+                  ? hoveredRouteTarget.vehicleIndex
+                  : null
+              "
+              :animating="animating"
+              :animation-speed="animationSpeed"
+              :distance-scale="config.distanceScale"
+              :max-capacity="config.maxCapacity"
+              :show-inline-editor="false"
+              @update:camera="sharedCamera = $event"
+              @reset-camera="handleResetCamera"
+              @space-pan-used="spacePanUsed = true"
+              @add-node="handleAddNode"
+              @node-drag-start="handleNodeDragStart"
+              @update-node-position="handleUpdateNodePosition"
+              @node-drag-end="handleNodeDragEnd"
+              @update-node="handleUpdateNode"
+              @delete-node="handleDeleteNode"
+              @select-node="selectedNodeId = $event?.id ?? null"
+              @select-route="
+                selectedRouteTarget =
+                  $event === null ? null : { scheme: 'optimized', vehicleIndex: $event }
+              "
+              @hover-route="
+                hoveredRouteTarget =
+                  $event === null ? null : { scheme: 'optimized', vehicleIndex: $event }
+              "
+            />
+          </div>
+
+          <!-- 单画布模式（叠加对比 / 仅优化 / 仅基准） -->
           <VrpCanvas
-            ref="canvasMobileRef"
+            v-else
+            ref="canvasSingleRef"
             :nodes="nodes"
-            :solution="activeCanvasSolution"
+            :solution="activeSingleSolution"
             :baseline-solution="activeBaselineOverlay"
             :compare-mode="viewMode === 'compare'"
             :optimization-short-label="optimizationShortLabel"
+            :camera="sharedCamera"
+            :space-pan-active="spaceKeyDown"
             :selected-node-id="selectedNodeId"
-            :selected-vehicle-index="selectedVehicleIndex"
+            :located-node-id="locatedNodeId"
+            :selected-vehicle-index="
+              selectedRouteTarget?.scheme ===
+              (viewMode === 'baseline' ? 'baseline' : 'optimized')
+                ? selectedRouteTarget.vehicleIndex
+                : null
+            "
+            :hovered-vehicle-index="
+              hoveredRouteTarget?.scheme ===
+              (viewMode === 'baseline' ? 'baseline' : 'optimized')
+                ? hoveredRouteTarget.vehicleIndex
+                : null
+            "
             :animating="animating"
             :animation-speed="animationSpeed"
             :distance-scale="config.distanceScale"
             :max-capacity="config.maxCapacity"
+            @update:camera="sharedCamera = $event"
+            @reset-camera="handleResetCamera"
+            @space-pan-used="spacePanUsed = true"
             @add-node="handleAddNode"
             @node-drag-start="handleNodeDragStart"
             @update-node-position="handleUpdateNodePosition"
@@ -728,196 +1010,58 @@ function handleImportScenario(payload: {
             @update-node="handleUpdateNode"
             @delete-node="handleDeleteNode"
             @select-node="selectedNodeId = $event?.id ?? null"
-            @select-route="selectedVehicleIndex = $event"
+            @select-route="
+              selectedRouteTarget =
+                $event === null
+                  ? null
+                  : {
+                      scheme: viewMode === 'baseline' ? 'baseline' : 'optimized',
+                      vehicleIndex: $event,
+                    }
+            "
+            @hover-route="
+              hoveredRouteTarget =
+                $event === null
+                  ? null
+                  : {
+                      scheme: viewMode === 'baseline' ? 'baseline' : 'optimized',
+                      vehicleIndex: $event,
+                    }
+            "
           />
         </div>
+      </main>
 
-        <!-- 移动端快捷视图与播放条 -->
-        <div class="flex items-center justify-between gap-1.5">
-          <div class="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
-            <button
-              v-for="mode in (
-                [
-                  { id: 'optimized', label: '优化' },
-                  { id: 'baseline', label: '基准' },
-                  { id: 'compare', label: '对比' },
-                ] as const
-              )"
-              :key="mode.id"
-              type="button"
-              @click="viewMode = mode.id"
-              :class="[
-                'rounded-md px-2.5 py-1 font-semibold transition',
-                viewMode === mode.id
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-600',
-              ]"
-            >
-              {{ mode.label }}
-            </button>
-          </div>
-
-          <div class="flex items-center gap-1.5">
-            <select
-              aria-label="移动端动画倍速"
-              :value="animationSpeed"
-              @change="
-                animationSpeed = Number(
-                  ($event.target as HTMLSelectElement).value,
-                )
-              "
-              class="rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[11px] font-semibold text-slate-700 outline-none"
-            >
-              <option :value="0.5">0.5x</option>
-              <option :value="1">1x</option>
-              <option :value="2">2x</option>
-              <option :value="3">3x</option>
-            </select>
-
-            <button
-              type="button"
-              title="重置巡航进度"
-              @click="handleResetAnimation"
-              class="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition hover:bg-slate-50"
-            >
-              <RotateCcw class="h-3.5 w-3.5" />
-            </button>
-
-            <button
-              type="button"
-              :disabled="activeCanvasSolution.routes.length === 0"
-              @click="animating = !animating"
-              :class="[
-                'inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white transition',
-                activeCanvasSolution.routes.length === 0
-                  ? 'cursor-not-allowed bg-slate-300 text-slate-500'
-                  : animating
-                    ? 'bg-amber-600'
-                    : 'bg-indigo-600',
-              ]"
-            >
-              <Pause v-if="animating" class="h-3 w-3 fill-current" />
-              <Play v-else class="h-3 w-3 fill-current" />
-              {{ animating ? '暂停' : '巡航' }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 标签页切换栏 -->
-      <div class="grid grid-cols-3 border-b border-slate-200 bg-white px-2">
-        <button
-          type="button"
-          @click="mobileTab = 'controls'"
-          :class="[
-            'flex items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs font-semibold transition',
-            mobileTab === 'controls'
-              ? 'border-indigo-600 text-indigo-600'
-              : 'border-transparent text-slate-500',
-          ]"
-        >
-          <SlidersHorizontal class="h-3.5 w-3.5" />
-          参数设置
-          <span
-            v-if="activeCanvasSolution.unassignedNodeIds.length > 0"
-            class="h-2 w-2 rounded-full bg-rose-500"
-          />
-        </button>
-
-        <button
-          type="button"
-          @click="mobileTab = 'kpi'"
-          :class="[
-            'flex items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs font-semibold transition',
-            mobileTab === 'kpi'
-              ? 'border-indigo-600 text-indigo-600'
-              : 'border-transparent text-slate-500',
-          ]"
-        >
-          <BarChart3 class="h-3.5 w-3.5" />
-          KPI 图表
-        </button>
-
-        <button
-          type="button"
-          @click="mobileTab = 'table'"
-          :class="[
-            'flex items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs font-semibold transition',
-            mobileTab === 'table'
-              ? 'border-indigo-600 text-indigo-600'
-              : 'border-transparent text-slate-500',
-          ]"
-        >
-          <Table2 class="h-3.5 w-3.5" />
-          派车表
-        </button>
-      </div>
-
-      <!-- 标签页内容区 -->
-      <div class="p-3 pb-6">
-        <ControlPanel
-          v-show="mobileTab === 'controls'"
-          :presets="PRESET_SCENARIOS"
-          :active-scenario-id="activeScenarioId"
-          :config="config"
-          :nodes="nodes"
-          :selected-node="selectedNode"
-          :unserved-clients="activeCanvasSolution.unservedClients"
-          :random-seed="randomSeed"
-          :optimization-level="optimizationLevel"
-          :view-mode="viewMode"
-          :animating="animating"
-          :animation-speed="animationSpeed"
-          :can-animate="activeCanvasSolution.routes.length > 0"
-          :hide-view-and-animation-card="true"
-          @select-scenario="handleSelectScenario"
-          @generate-random="handleGenerateRandom"
-          @update:random-seed="randomSeed = $event"
-          @update:optimization-level="handleUpdateOptimizationLevel"
-          @reset-scenario="handleResetScenario"
-          @update:config="handleUpdateConfig"
-          @update:view-mode="viewMode = $event"
-          @update:animating="animating = $event"
-          @update:animation-speed="animationSpeed = $event"
-          @reset-animation="handleResetAnimation"
-          @update-node="handleUpdateNode"
-          @delete-node="handleDeleteNode"
-          @select-node-by-id="handleSelectNodeById"
-        />
-
+      <!-- 右侧固定 KPI、告警诊断与车次联动栏（360px，可折叠） -->
+      <aside
+        v-if="!rightPanelCollapsed"
+        data-testid="right-diagnostic-panel"
+        class="workbench-scroll h-full w-[360px] shrink-0 overflow-y-auto border-l border-slate-800 bg-slate-900/65 p-3"
+      >
         <KpiDashboard
-          v-show="mobileTab === 'kpi'"
           :baseline-solution="baselineSolution"
           :optimized-solution="optimizedSolution"
-          :config="config"
-          :selected-vehicle-index="selectedVehicleIndex"
-          :view-mode="viewMode"
-          :optimization-short-label="optimizationShortLabel"
-          @select-route="selectedVehicleIndex = $event"
-        />
-
-        <RouteTable
-          v-show="mobileTab === 'table'"
-          :solution="activeCanvasSolution"
           :nodes="nodes"
           :config="config"
-          :scenario-name="activeScenarioName"
-          :selected-vehicle-index="selectedVehicleIndex"
+          :view-mode="viewMode"
           :optimization-short-label="optimizationShortLabel"
-          @select-route="selectedVehicleIndex = $event"
-          @import-scenario="handleImportScenario"
+          :selected-route="selectedRouteTarget"
+          :hovered-route="hoveredRouteTarget"
+          @select-route="selectedRouteTarget = $event"
+          @hover-route="hoveredRouteTarget = $event"
+          @locate-node="handleLocateNode"
         />
-      </div>
+      </aside>
     </div>
 
-    <!-- 新手引导卡片 -->
+    <!-- 桌面操作指南弹窗 -->
     <OnboardingTour
       :open="showOnboarding"
       @close="handleDismissOnboarding"
       @complete="handleDismissOnboarding"
     />
 
-    <!-- 算法说明弹窗 -->
+    <!-- 算法与模型原理文档弹窗 -->
     <AlgorithmModal
       :open="showAlgorithmModal"
       @close="showAlgorithmModal = false"

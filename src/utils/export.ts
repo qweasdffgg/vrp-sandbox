@@ -1,6 +1,6 @@
 import type { VehicleConfig, VrpNode, VrpSolution } from '../types/vrp';
 
-export type CanvasViewMode = 'optimized' | 'baseline' | 'compare';
+export type CanvasViewMode = 'split' | 'optimized' | 'baseline' | 'compare';
 
 const UTF8_BOM = '\uFEFF';
 

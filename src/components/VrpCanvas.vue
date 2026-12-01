@@ -6,7 +6,7 @@ import {
   ref,
   watch,
 } from 'vue';
-import { Minus, Plus, Trash2, X } from 'lucide-vue-next';
+import { Minus, Plus, RotateCcw, Trash2, X } from 'lucide-vue-next';
 import type {
   UnservedReason,
   VehicleRoute,
@@ -14,11 +14,14 @@ import type {
   VrpSolution,
 } from '../types/vrp';
 import {
+  DEFAULT_CAMERA,
   VrpCanvasRenderer,
   canvasToLogical,
   hitTestNode,
   hitTestRoute,
-  isPointInLogicalStage,
+  panCameraByPixels,
+  zoomCameraAtPoint,
+  type CanvasCamera,
 } from '../canvas/renderer';
 
 const props = withDefaults(
@@ -27,31 +30,46 @@ const props = withDefaults(
     solution?: VrpSolution | null;
     baselineSolution?: VrpSolution | null;
     compareMode?: boolean;
+    paneTitle?: string;
     optimizationShortLabel?: string;
+    camera?: CanvasCamera;
+    spacePanActive?: boolean;
     selectedNodeId?: string | null;
+    locatedNodeId?: string | null;
     selectedVehicleIndex?: number | null;
+    hoveredVehicleIndex?: number | null;
     animating?: boolean;
     animationSpeed?: number;
     distanceScale?: number;
     maxCapacity?: number;
     defaultDemand?: number;
+    showInlineEditor?: boolean;
   }>(),
   {
     solution: null,
     baselineSolution: null,
     compareMode: false,
+    paneTitle: '',
     optimizationShortLabel: 'CW + 跨路径增强',
+    camera: () => ({ ...DEFAULT_CAMERA }),
+    spacePanActive: false,
     selectedNodeId: null,
+    locatedNodeId: null,
     selectedVehicleIndex: null,
+    hoveredVehicleIndex: null,
     animating: false,
     animationSpeed: 1,
     distanceScale: 0.05,
     maxCapacity: 15,
     defaultDemand: 1.5,
+    showInlineEditor: true,
   },
 );
 
 const emit = defineEmits<{
+  (e: 'update:camera', camera: CanvasCamera): void;
+  (e: 'reset-camera'): void;
+  (e: 'space-pan-used'): void;
   (e: 'add-node', payload: { x: number; y: number; demand: number }): void;
   (e: 'node-drag-start', payload: { id: string; x: number; y: number }): void;
   (e: 'update-node-position', payload: { id: string; x: number; y: number }): void;
@@ -65,6 +83,7 @@ const emit = defineEmits<{
   (e: 'select-node', node: VrpNode | null): void;
   (e: 'update:selectedNodeId', id: string | null): void;
   (e: 'select-route', vehicleIndex: number | null): void;
+  (e: 'hover-route', vehicleIndex: number | null): void;
   (e: 'animation-progress', progress: number): void;
 }>();
 
@@ -75,12 +94,13 @@ let renderer: VrpCanvasRenderer | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let dprMediaQuery: MediaQueryList | null = null;
 
-// 指针拖拽与悬停状态
-const activePointerId = ref<number | null>(null);
+// 桌面鼠标拖拽节点 & 平移画布状态
 const draggingNodeId = ref<string | null>(null);
-const pointerDownPos = ref<{ cx: number; cy: number } | null>(null);
+const isPanning = ref(false);
+const mouseDownPos = ref<{ cx: number; cy: number; clientX: number; clientY: number } | null>(null);
+const lastPanClientPos = ref<{ x: number; y: number } | null>(null);
 const hasDragged = ref(false);
-const containerSize = ref({ width: 640, height: 640 });
+const containerSize = ref({ width: 720, height: 640 });
 
 const hoveredNode = ref<VrpNode | null>(null);
 const hoveredRoute = ref<VehicleRoute | null>(null);
@@ -104,6 +124,18 @@ const selectedRoute = computed(
       : null,
 );
 
+const routeIndexByNodeId = computed(() => {
+  const map = new Map<string, number>();
+  for (const route of props.solution?.routes ?? []) {
+    for (const id of route.nodeIds) {
+      if (id !== 'depot' && !map.has(id)) {
+        map.set(id, route.vehicleIndex);
+      }
+    }
+  }
+  return map;
+});
+
 const unservedReasonMap = computed(() => {
   const map = new Map<string, UnservedReason>();
   for (const id of props.solution?.unassignedNodeIds ?? []) {
@@ -126,33 +158,31 @@ const fleetLimitCount = computed(() =>
   ).length,
 );
 
-function stepSelectedDemand(delta: number) {
-  if (!selectedNode.value || selectedNode.value.type !== 'customer') return;
-  const next = Math.max(
-    0,
-    Math.round((selectedNode.value.demand + delta) * 10) / 10,
-  );
-  emit('update-node', { id: selectedNode.value.id, demand: next });
-}
+const zoomPercent = computed(() =>
+  Math.round((props.camera?.zoom ?? 1) * 100),
+);
 
-function clearSelectedNode() {
-  emit('select-node', null);
-  emit('update:selectedNodeId', null);
-}
+const isDefaultCamera = computed(() => {
+  const cam = props.camera ?? DEFAULT_CAMERA;
+  return (
+    Math.abs(cam.zoom - 1) < 0.01 &&
+    Math.abs(cam.centerX - 500) < 0.5 &&
+    Math.abs(cam.centerY - 500) < 0.5
+  );
+});
 
 const canvasCursorClass = computed(() => {
+  if (isPanning.value) return 'cursor-grabbing';
+  if (props.spacePanActive) return 'cursor-grab';
   if (draggingNodeId.value) return 'cursor-grabbing';
   if (hoveredNode.value) return 'cursor-grab';
   if (hoveredRoute.value) return 'cursor-pointer';
-  if (props.selectedVehicleIndex !== null || props.selectedNodeId !== null) {
-    return 'cursor-default';
-  }
   return 'cursor-crosshair';
 });
 
 const tooltipStyle = computed(() => {
-  const maxX = Math.max(16, containerSize.value.width - 215);
-  const maxY = Math.max(16, containerSize.value.height - 96);
+  const maxX = Math.max(16, containerSize.value.width - 235);
+  const maxY = Math.max(16, containerSize.value.height - 118);
   const left = Math.min(maxX, Math.max(12, tooltipPos.value.x + 14));
   const top = Math.min(maxY, Math.max(12, tooltipPos.value.y - 12));
   return {
@@ -161,13 +191,16 @@ const tooltipStyle = computed(() => {
   };
 });
 
-function getCanvasCoords(event: PointerEvent): { cx: number; cy: number } {
+function getCanvasCoordsFromClient(
+  clientX: number,
+  clientY: number,
+): { cx: number; cy: number } {
   const canvas = canvasRef.value;
   if (!canvas) return { cx: 0, cy: 0 };
   const rect = canvas.getBoundingClientRect();
   return {
-    cx: event.clientX - rect.left,
-    cy: event.clientY - rect.top,
+    cx: clientX - rect.left,
+    cy: clientY - rect.top,
   };
 }
 
@@ -176,12 +209,10 @@ function syncCanvasSize() {
   if (!canvas || !renderer) return;
   const rect = canvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
-  const width = rect.width;
-  const height = rect.height;
-  containerSize.value = { width, height };
+  containerSize.value = { width: rect.width, height: rect.height };
   renderer.syncResolution(
-    width,
-    height,
+    rect.width,
+    rect.height,
     typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
   );
 }
@@ -209,58 +240,189 @@ function syncRendererState() {
     solution: props.solution,
     baselineSolution: props.baselineSolution,
     compareMode: props.compareMode,
+    camera: props.camera,
     selectedNodeId: props.selectedNodeId,
+    locatedNodeId: props.locatedNodeId,
     hoveredNodeId: hoveredNode.value?.id ?? null,
     selectedVehicleIndex: props.selectedVehicleIndex,
-    hoveredVehicleIndex: hoveredRoute.value?.vehicleIndex ?? null,
+    hoveredVehicleIndex:
+      hoveredRoute.value?.vehicleIndex ?? props.hoveredVehicleIndex ?? null,
     distanceScale: props.distanceScale,
     showAnimation: props.animating,
   });
 }
 
-function handlePointerDown(event: PointerEvent) {
-  if (!renderer || !canvasRef.value) return;
-  if (event.pointerType === 'mouse' && event.button !== 0) return;
+function stepSelectedDemand(delta: number) {
+  if (!selectedNode.value || selectedNode.value.type !== 'customer') return;
+  const next = Math.max(
+    0,
+    Math.round((selectedNode.value.demand + delta) * 10) / 10,
+  );
+  emit('update-node', { id: selectedNode.value.id, demand: next });
+}
 
-  const { cx, cy } = getCanvasCoords(event);
+function clearSelectedNode() {
+  emit('select-node', null);
+  emit('update:selectedNodeId', null);
+}
+
+function handleWheel(event: WheelEvent) {
+  if (!renderer) return;
+  const { cx, cy } = getCanvasCoordsFromClient(event.clientX, event.clientY);
   const vp = renderer.getViewport();
-  const hitPadding = event.pointerType === 'touch' ? 14 : 6;
-  const hitNode = hitTestNode(cx, cy, props.nodes, vp, hitPadding);
+  const factor = event.deltaY < 0 ? 1.14 : 1 / 1.14;
+  const nextCamera = zoomCameraAtPoint(
+    props.camera ?? DEFAULT_CAMERA,
+    cx,
+    cy,
+    factor,
+    vp,
+  );
+  emit('update:camera', nextCamera);
+}
 
-  activePointerId.value = event.pointerId;
-  pointerDownPos.value = { cx, cy };
+function attachWindowMouseListeners() {
+  window.addEventListener('mousemove', handleWindowMouseMove);
+  window.addEventListener('mouseup', handleWindowMouseUp);
+}
+
+function detachWindowMouseListeners() {
+  window.removeEventListener('mousemove', handleWindowMouseMove);
+  window.removeEventListener('mouseup', handleWindowMouseUp);
+}
+
+function handleMouseDown(event: MouseEvent) {
+  if (!renderer) return;
+  const { cx, cy } = getCanvasCoordsFromClient(event.clientX, event.clientY);
+  const vp = renderer.getViewport();
+
+  // 中键拖拽 或 空格+左键拖拽 -> 平移画布视角
+  const wantsPan =
+    event.button === 1 || (event.button === 0 && props.spacePanActive);
+  if (wantsPan) {
+    event.preventDefault();
+    if (event.button === 0 && props.spacePanActive) {
+      emit('space-pan-used');
+    }
+    isPanning.value = true;
+    lastPanClientPos.value = { x: event.clientX, y: event.clientY };
+    mouseDownPos.value = {
+      cx,
+      cy,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    };
+    hasDragged.value = false;
+    attachWindowMouseListeners();
+    return;
+  }
+
+  if (event.button !== 0) return;
+
+  const hitNode = hitTestNode(cx, cy, props.nodes, vp, 6);
+  mouseDownPos.value = {
+    cx,
+    cy,
+    clientX: event.clientX,
+    clientY: event.clientY,
+  };
   hasDragged.value = false;
 
   if (hitNode) {
     draggingNodeId.value = hitNode.id;
     hoveredNode.value = hitNode;
-    hoveredRoute.value = null;
+    if (hoveredRoute.value) {
+      hoveredRoute.value = null;
+      emit('hover-route', null);
+    }
     tooltipPos.value = { x: cx, y: cy };
-    canvasRef.value.setPointerCapture?.(event.pointerId);
     syncRendererState();
+    attachWindowMouseListeners();
   } else {
     draggingNodeId.value = null;
   }
 }
 
-function handlePointerMove(event: PointerEvent) {
+function updateHoverStateAt(cx: number, cy: number) {
   if (!renderer) return;
-  const { cx, cy } = getCanvasCoords(event);
   const vp = renderer.getViewport();
 
-  cursorLogical.value = isPointInLogicalStage(cx, cy, vp, 4)
-    ? canvasToLogical(cx, cy, vp, true)
+  const nodeHit = hitTestNode(cx, cy, props.nodes, vp, 6);
+  if (nodeHit) {
+    hoveredNode.value = nodeHit;
+    if (hoveredRoute.value) {
+      hoveredRoute.value = null;
+      emit('hover-route', null);
+    }
+    tooltipPos.value = { x: cx, y: cy };
+    syncRendererState();
+    return;
+  }
+
+  const routeHit = props.solution
+    ? hitTestRoute(cx, cy, props.solution.routes, nodeMap.value, vp, 8)
     : null;
 
-  // 正在拖拽节点：实时更新节点坐标
-  if (
-    draggingNodeId.value &&
-    activePointerId.value === event.pointerId
-  ) {
-    if (pointerDownPos.value) {
+  hoveredNode.value = null;
+  const prevIdx = hoveredRoute.value?.vehicleIndex ?? null;
+  const nextIdx = routeHit?.vehicleIndex ?? null;
+  hoveredRoute.value = routeHit;
+  if (prevIdx !== nextIdx) {
+    emit('hover-route', nextIdx);
+  }
+  if (routeHit) {
+    tooltipPos.value = { x: cx, y: cy };
+  }
+  syncRendererState();
+}
+
+function handleMouseMove(event: MouseEvent) {
+  if (!renderer) return;
+  const { cx, cy } = getCanvasCoordsFromClient(event.clientX, event.clientY);
+  const vp = renderer.getViewport();
+  cursorLogical.value = canvasToLogical(cx, cy, vp, true);
+
+  if (isPanning.value || draggingNodeId.value) {
+    return;
+  }
+  updateHoverStateAt(cx, cy);
+}
+
+function handleWindowMouseMove(event: MouseEvent) {
+  if (!renderer) return;
+  const vp = renderer.getViewport();
+
+  if (isPanning.value && lastPanClientPos.value) {
+    const dx = event.clientX - lastPanClientPos.value.x;
+    const dy = event.clientY - lastPanClientPos.value.y;
+    lastPanClientPos.value = { x: event.clientX, y: event.clientY };
+    if (
+      mouseDownPos.value &&
+      Math.hypot(
+        event.clientX - mouseDownPos.value.clientX,
+        event.clientY - mouseDownPos.value.clientY,
+      ) > 2
+    ) {
+      hasDragged.value = true;
+    }
+    const nextCamera = panCameraByPixels(
+      props.camera ?? DEFAULT_CAMERA,
+      dx,
+      dy,
+      vp,
+    );
+    emit('update:camera', nextCamera);
+    return;
+  }
+
+  if (draggingNodeId.value) {
+    const { cx, cy } = getCanvasCoordsFromClient(event.clientX, event.clientY);
+    cursorLogical.value = canvasToLogical(cx, cy, vp, true);
+
+    if (mouseDownPos.value) {
       const movedDist = Math.hypot(
-        cx - pointerDownPos.value.cx,
-        cy - pointerDownPos.value.cy,
+        cx - mouseDownPos.value.cx,
+        cy - mouseDownPos.value.cy,
       );
       if (movedDist > 4 && !hasDragged.value) {
         hasDragged.value = true;
@@ -299,53 +461,22 @@ function handlePointerMove(event: PointerEvent) {
       }
       tooltipPos.value = { x: cx, y: cy };
     }
-    return;
   }
-
-  // 仅悬浮探测（Tooltip 与高亮）
-  const hitPadding = event.pointerType === 'touch' ? 12 : 6;
-  const nodeHit = hitTestNode(cx, cy, props.nodes, vp, hitPadding);
-  if (nodeHit) {
-    hoveredNode.value = nodeHit;
-    hoveredRoute.value = null;
-    tooltipPos.value = { x: cx, y: cy };
-    syncRendererState();
-    return;
-  }
-
-  const routeHit = props.solution
-    ? hitTestRoute(
-        cx,
-        cy,
-        props.solution.routes,
-        nodeMap.value,
-        vp,
-        event.pointerType === 'touch' ? 14 : 8,
-      )
-    : null;
-
-  hoveredNode.value = null;
-  hoveredRoute.value = routeHit;
-  if (routeHit) {
-    tooltipPos.value = { x: cx, y: cy };
-  }
-  syncRendererState();
 }
 
-function handlePointerUp(event: PointerEvent) {
-  if (!renderer || !canvasRef.value) return;
-  if (
-    activePointerId.value !== null &&
-    activePointerId.value !== event.pointerId
-  ) {
-    return;
-  }
+function handleWindowMouseUp(event: MouseEvent) {
+  if (!renderer) return;
+  detachWindowMouseListeners();
 
-  const { cx, cy } = getCanvasCoords(event);
   const vp = renderer.getViewport();
+  const { cx, cy } = getCanvasCoordsFromClient(event.clientX, event.clientY);
 
-  if (canvasRef.value.hasPointerCapture?.(event.pointerId)) {
-    canvasRef.value.releasePointerCapture(event.pointerId);
+  if (isPanning.value) {
+    isPanning.value = false;
+    lastPanClientPos.value = null;
+    mouseDownPos.value = null;
+    hasDragged.value = false;
+    return;
   }
 
   if (draggingNodeId.value) {
@@ -358,77 +489,75 @@ function handlePointerUp(event: PointerEvent) {
       emit('select-node', clickedNode);
       emit('update:selectedNodeId', clickedNode?.id ?? null);
     }
-  } else if (!hasDragged.value) {
-    const routeHit = props.solution
-      ? hitTestRoute(
-          cx,
-          cy,
-          props.solution.routes,
-          nodeMap.value,
-          vp,
-          event.pointerType === 'touch' ? 14 : 8,
-        )
-      : null;
-
-    if (routeHit && event.pointerType === 'mouse') {
-      emit(
-        'select-route',
-        props.selectedVehicleIndex === routeHit.vehicleIndex
-          ? null
-          : routeHit.vehicleIndex,
-      );
-    } else if (
-      props.selectedVehicleIndex !== null ||
-      props.selectedNodeId !== null
-    ) {
-      // 有选中节点或高亮路线时，点空白处先取消高亮/选中，避免手滑误增客户点
-      if (props.selectedVehicleIndex !== null) {
-        emit('select-route', null);
-      }
-      if (props.selectedNodeId !== null) {
-        clearSelectedNode();
-      }
-    } else if (isPointInLogicalStage(cx, cy, vp, 4)) {
-      // 点击画布空白处：派发新增客户点事件（默认需求 1.5）
-      const logical = canvasToLogical(cx, cy, vp, true);
-      emit('add-node', {
-        x: logical.x,
-        y: logical.y,
-        demand: props.defaultDemand,
-      });
-    } else {
-      clearSelectedNode();
-    }
+    draggingNodeId.value = null;
+    mouseDownPos.value = null;
+    hasDragged.value = false;
+    syncRendererState();
   }
-
-  activePointerId.value = null;
-  draggingNodeId.value = null;
-  pointerDownPos.value = null;
-  hasDragged.value = false;
-
-  if (event.pointerType === 'touch') {
-    hoveredNode.value = null;
-    hoveredRoute.value = null;
-  }
-  syncRendererState();
 }
 
-function handlePointerLeave() {
-  if (draggingNodeId.value) return;
+function handleCanvasMouseUp(event: MouseEvent) {
+  if (!renderer || event.button !== 0) return;
+  if (isPanning.value || draggingNodeId.value || props.spacePanActive) return;
+
+  const { cx, cy } = getCanvasCoordsFromClient(event.clientX, event.clientY);
+  const vp = renderer.getViewport();
+
+  const routeHit = props.solution
+    ? hitTestRoute(cx, cy, props.solution.routes, nodeMap.value, vp, 8)
+    : null;
+
+  if (routeHit) {
+    emit(
+      'select-route',
+      props.selectedVehicleIndex === routeHit.vehicleIndex
+        ? null
+        : routeHit.vehicleIndex,
+    );
+    return;
+  }
+
+  if (props.selectedVehicleIndex !== null) {
+    emit('select-route', null);
+  }
+  if (props.selectedNodeId !== null) {
+    clearSelectedNode();
+  }
+}
+
+function handleDoubleClick(event: MouseEvent) {
+  if (!renderer || props.spacePanActive) return;
+  const { cx, cy } = getCanvasCoordsFromClient(event.clientX, event.clientY);
+  const vp = renderer.getViewport();
+
+  const hitNode = hitTestNode(cx, cy, props.nodes, vp, 6);
+  if (hitNode) return;
+
+  const logical = canvasToLogical(cx, cy, vp, false);
+  if (
+    logical.x < 0 ||
+    logical.x > 1000 ||
+    logical.y < 0 ||
+    logical.y > 1000
+  ) {
+    return;
+  }
+  emit('add-node', {
+    x: logical.x,
+    y: logical.y,
+    demand: props.defaultDemand,
+  });
+}
+
+function handleMouseLeave() {
+  if (draggingNodeId.value || isPanning.value) return;
   hoveredNode.value = null;
-  hoveredRoute.value = null;
+  if (hoveredRoute.value) {
+    hoveredRoute.value = null;
+    emit('hover-route', null);
+  }
   cursorLogical.value = null;
   syncRendererState();
-}
-
-function handlePointerCancel(event: PointerEvent) {
-  if (canvasRef.value?.hasPointerCapture?.(event.pointerId)) {
-    canvasRef.value.releasePointerCapture(event.pointerId);
-  }
-  activePointerId.value = null;
-  draggingNodeId.value = null;
-  pointerDownPos.value = null;
-  hasDragged.value = false;
 }
 
 onMounted(() => {
@@ -440,8 +569,11 @@ onMounted(() => {
       solution: props.solution,
       baselineSolution: props.baselineSolution,
       compareMode: props.compareMode,
+      camera: props.camera,
       selectedNodeId: props.selectedNodeId,
+      locatedNodeId: props.locatedNodeId,
       selectedVehicleIndex: props.selectedVehicleIndex,
+      hoveredVehicleIndex: props.hoveredVehicleIndex,
       distanceScale: props.distanceScale,
       showAnimation: props.animating,
     },
@@ -470,6 +602,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  detachWindowMouseListeners();
   window.removeEventListener('resize', syncCanvasSize);
   dprMediaQuery?.removeEventListener?.('change', handleDprChange);
   dprMediaQuery = null;
@@ -484,8 +617,11 @@ watch(
     props.solution,
     props.baselineSolution,
     props.compareMode,
+    props.camera,
     props.selectedNodeId,
+    props.locatedNodeId,
     props.selectedVehicleIndex,
+    props.hoveredVehicleIndex,
     props.distanceScale,
     props.animationSpeed,
   ],
@@ -518,26 +654,49 @@ defineExpose({
 
 <template>
   <div
-    class="flex h-full min-h-[260px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white select-none"
+    class="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900 select-none"
   >
-    <!-- 画布外置顶部窄图例与高亮状态条（绝不遮挡绘图区节点） -->
+    <!-- 顶部紧凑图例、分屏标题、告警数与缩放指示条 -->
     <div
-      class="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 bg-slate-50/90 px-2.5 py-1.5 text-[10px] sm:text-[11px]"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-slate-800 bg-slate-900/95 px-2.5 py-1.5 text-[10.5px]"
     >
-      <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-600">
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-slate-400">
+        <span
+          v-if="paneTitle"
+          class="font-bold whitespace-nowrap text-slate-100"
+        >
+          {{ paneTitle }}
+        </span>
+
         <span
           v-if="compareMode && baselineSolution"
-          class="inline-flex items-center gap-1"
+          class="inline-flex items-center gap-1 whitespace-nowrap"
         >
-          <span class="inline-block w-3.5 border-t-2 border-dashed border-slate-400" />
-          <span>最近邻基线</span>
+          <span class="inline-block w-3 border-t-2 border-dashed border-slate-400" />
+          <span>最近邻</span>
         </span>
-        <span class="inline-flex items-center gap-1 font-semibold text-emerald-700">
-          <span class="inline-block w-3.5 border-t-2 border-emerald-500" />
+
+        <span
+          v-if="solution"
+          :class="[
+            'inline-flex items-center gap-1 font-semibold whitespace-nowrap',
+            solution.algorithm === 'nearest_neighbor'
+              ? 'text-sky-400'
+              : 'text-emerald-400',
+          ]"
+        >
+          <span
+            :class="[
+              'inline-block w-3 border-t-2',
+              solution.algorithm === 'nearest_neighbor'
+                ? 'border-sky-400'
+                : 'border-emerald-400',
+            ]"
+          />
           <span>
             {{
-              solution?.algorithm === 'nearest_neighbor'
-                ? '基准（最近邻）'
+              solution.algorithm === 'nearest_neighbor'
+                ? '最近邻'
                 : optimizationShortLabel
             }}
           </span>
@@ -545,49 +704,71 @@ defineExpose({
 
         <span
           v-if="overloadCount > 0"
-          class="inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 font-semibold text-rose-700 ring-1 ring-rose-200"
+          class="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-rose-300 ring-1 ring-rose-500/30"
         >
-          <span class="h-1.5 w-1.5 rounded-full bg-rose-600" />
+          <span class="h-1.5 w-1.5 rounded-full bg-rose-400" />
           超载 {{ overloadCount }}
         </span>
+
         <span
           v-if="fleetLimitCount > 0"
-          class="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800 ring-1 ring-amber-200"
+          class="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-amber-300 ring-1 ring-amber-500/30"
         >
-          <span class="h-1.5 w-1.5 rounded-full border border-dashed border-amber-600 bg-amber-500" />
+          <span class="h-1.5 w-1.5 rounded-full bg-amber-400" />
           缺车 {{ fleetLimitCount }}
         </span>
       </div>
 
-      <button
-        v-if="selectedRoute"
-        type="button"
-        data-testid="clear-route-highlight"
-        @click="emit('select-route', null)"
-        class="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 transition hover:bg-indigo-100"
-      >
+      <div class="flex shrink-0 items-center gap-1">
+        <button
+          v-if="selectedRoute"
+          type="button"
+          data-testid="clear-route-highlight"
+          title="取消车次高亮"
+          @click="emit('select-route', null)"
+          class="inline-flex items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-indigo-200 transition hover:bg-indigo-500/25"
+        >
+          <span
+            class="h-2 w-2 rounded-full"
+            :style="{ backgroundColor: selectedRoute.color }"
+          />
+          <span>#{{ selectedRoute.vehicleIndex + 1 }}</span>
+          <X class="h-2.5 w-2.5" />
+          <span>取消高亮</span>
+        </button>
+
         <span
-          class="h-2 w-2 rounded-full"
-          :style="{ backgroundColor: selectedRoute.color }"
-        />
-        <span>车次 #{{ selectedRoute.vehicleIndex + 1 }}</span>
-        <X class="h-3 w-3" />
-        <span>取消高亮</span>
-      </button>
+          data-testid="canvas-zoom-indicator"
+          class="rounded border border-slate-700 bg-slate-950/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap tabular-nums text-slate-300"
+        >
+          {{ zoomPercent }}%
+        </span>
+
+        <button
+          v-if="!isDefaultCamera"
+          type="button"
+          title="复位视角 (快捷键 R)"
+          @click="emit('reset-camera')"
+          class="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-slate-300 transition hover:border-slate-600 hover:bg-slate-700 hover:text-white"
+        >
+          <RotateCcw class="h-2.5 w-2.5" />
+          复位
+        </button>
+      </div>
     </div>
 
-    <!-- 就地悬浮编辑条（选中任意节点后直接展示在画布上方，桌面与移动端均免滚动可操作） -->
+    <!-- 就地悬浮编辑条（点击节点后展示在画布上方） -->
     <div
-      v-if="selectedNode"
+      v-if="showInlineEditor && selectedNode"
       data-testid="inline-node-editor"
-      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-indigo-200/80 bg-indigo-50/75 px-2.5 py-1.5 text-[11px]"
+      class="flex shrink-0 items-center justify-between gap-2 border-b border-indigo-500/30 bg-indigo-950/60 px-3 py-1.5 text-[11px]"
     >
-      <div class="flex min-w-0 flex-1 items-center gap-1.5">
+      <div class="flex min-w-0 flex-1 items-center gap-2">
         <span
           :class="[
             'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold',
             selectedNode.type === 'depot'
-              ? 'bg-amber-100 text-amber-800'
+              ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
               : 'bg-indigo-600 text-white',
           ]"
         >
@@ -603,22 +784,22 @@ defineExpose({
               label: ($event.target as HTMLInputElement).value,
             })
           "
-          class="min-w-0 flex-1 rounded border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-800 outline-none focus:border-indigo-500 sm:max-w-[160px]"
+          class="min-w-0 max-w-[160px] flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-400"
         />
-        <span class="hidden text-[10px] tabular-nums text-slate-500 sm:inline">
+        <span class="text-[10px] tabular-nums text-slate-400">
           ({{ selectedNode.x.toFixed(0) }}, {{ selectedNode.y.toFixed(0) }})
         </span>
       </div>
 
-      <div class="flex shrink-0 items-center gap-1.5">
+      <div class="flex shrink-0 items-center gap-2">
         <template v-if="selectedNode.type === 'customer'">
-          <span class="text-[10px] text-slate-600">需求</span>
-          <div class="inline-flex items-center overflow-hidden rounded border border-indigo-200 bg-white">
+          <span class="text-[10px] text-slate-400">需求</span>
+          <div class="inline-flex items-center overflow-hidden rounded border border-slate-700 bg-slate-900">
             <button
               type="button"
               aria-label="减少需求"
               @click="stepSelectedDemand(-0.5)"
-              class="px-1.5 py-0.5 text-slate-600 transition hover:bg-slate-100"
+              class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
             >
               <Minus class="h-3 w-3" />
             </button>
@@ -640,13 +821,13 @@ defineExpose({
                   ),
                 })
               "
-              class="w-11 border-x border-indigo-100 bg-white py-0.5 text-center text-[11px] font-bold tabular-nums text-slate-800 outline-none"
+              class="w-12 border-x border-slate-700 bg-slate-950 py-0.5 text-center text-[11px] font-bold tabular-nums text-slate-100 outline-none"
             />
             <button
               type="button"
               aria-label="增加需求"
               @click="stepSelectedDemand(0.5)"
-              class="px-1.5 py-0.5 text-slate-600 transition hover:bg-slate-100"
+              class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
             >
               <Plus class="h-3 w-3" />
             </button>
@@ -657,61 +838,62 @@ defineExpose({
             data-testid="inline-delete-node"
             aria-label="删除选中客户"
             @click="emit('delete-node', selectedNode.id)"
-            class="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-100"
+            class="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25"
           >
             <Trash2 class="h-3 w-3" />
-            <span>删除</span>
+            <span>删除 (Del)</span>
           </button>
         </template>
 
-        <span v-else class="text-[10px] font-medium text-amber-800">
-          中心仓需求固定 0（可拖拽移动）
+        <span v-else class="text-[10px] font-medium text-amber-300">
+          中心仓需求固定 0（可拖拽调整位置）
         </span>
 
         <button
           type="button"
           aria-label="关闭节点编辑"
           @click="clearSelectedNode"
-          class="rounded p-0.5 text-slate-400 transition hover:bg-indigo-100 hover:text-slate-700"
+          class="rounded p-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
         >
           <X class="h-3.5 w-3.5" />
         </button>
       </div>
     </div>
 
-    <!-- 纯净画布绘图区 -->
-    <div ref="containerRef" class="relative min-h-0 flex-1 bg-slate-100">
+    <!-- 纯净画布绘图区（绝不滚动） -->
+    <div ref="containerRef" class="relative min-h-0 flex-1 overflow-hidden bg-slate-950">
       <canvas
         ref="canvasRef"
-        :class="['block h-full w-full touch-none select-none', canvasCursorClass]"
-        @pointerdown="handlePointerDown"
-        @pointermove="handlePointerMove"
-        @pointerup="handlePointerUp"
-        @pointercancel="handlePointerCancel"
-        @pointerleave="handlePointerLeave"
+        :class="['block h-full w-full select-none', canvasCursorClass]"
+        @mousedown="handleMouseDown"
+        @mousemove="handleMouseMove"
+        @mouseup="handleCanvasMouseUp"
+        @dblclick="handleDoubleClick"
+        @mouseleave="handleMouseLeave"
+        @wheel.prevent="handleWheel"
       />
 
-      <!-- 节点或车次悬浮 Tooltip -->
+      <!-- 节点或车次悬浮暗色 Tooltip -->
       <div
         v-if="hoveredNode || hoveredRoute"
         :style="tooltipStyle"
-        class="pointer-events-none absolute z-20 w-52 rounded-lg border border-slate-200 bg-white/95 p-2.5 text-xs shadow-lg backdrop-blur-xs"
+        class="pointer-events-none absolute z-20 w-56 rounded-lg border border-slate-700 bg-slate-900/95 p-2.5 text-xs text-slate-100 shadow-2xl backdrop-blur-xs"
       >
         <template v-if="hoveredNode">
           <div class="flex items-center justify-between gap-2">
-            <span class="truncate font-bold text-slate-900">
+            <span class="truncate font-bold text-slate-50">
               {{ hoveredNode.label }}
             </span>
             <span
               :class="[
                 'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold',
                 hoveredNode.type === 'depot'
-                  ? 'bg-amber-100 text-amber-800'
+                  ? 'bg-amber-500/20 text-amber-300'
                   : unservedReasonMap.get(hoveredNode.id) === 'overload'
-                    ? 'bg-rose-100 text-rose-700'
+                    ? 'bg-rose-500/20 text-rose-300'
                     : unservedReasonMap.get(hoveredNode.id) === 'fleet_limit'
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-slate-100 text-slate-700',
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-emerald-500/15 text-emerald-300',
               ]"
             >
               {{
@@ -721,18 +903,18 @@ defineExpose({
                     ? '超载未分配'
                     : unservedReasonMap.get(hoveredNode.id) === 'fleet_limit'
                       ? '缺车未分配'
-                      : '客户点'
+                      : `已派车 #${(routeIndexByNodeId.get(hoveredNode.id) ?? 0) + 1}`
               }}
             </span>
           </div>
-          <div class="mt-1.5 space-y-0.5 text-[11px] text-slate-600 tabular-nums">
+          <div class="mt-1.5 space-y-0.5 text-[11px] text-slate-400 tabular-nums">
             <div class="flex justify-between">
               <span>节点编号</span>
-              <span class="font-medium text-slate-800">{{ hoveredNode.id }}</span>
+              <span class="font-medium text-slate-200">{{ hoveredNode.id }}</span>
             </div>
             <div class="flex justify-between">
               <span>逻辑坐标</span>
-              <span class="font-medium text-slate-800">
+              <span class="font-medium text-slate-200">
                 ({{ hoveredNode.x.toFixed(1) }}, {{ hoveredNode.y.toFixed(1) }})
               </span>
             </div>
@@ -742,8 +924,8 @@ defineExpose({
                 :class="[
                   'font-bold',
                   hoveredNode.demand > maxCapacity
-                    ? 'text-rose-600'
-                    : 'text-slate-900',
+                    ? 'text-rose-400'
+                    : 'text-slate-100',
                 ]"
               >
                 {{ hoveredNode.demand }}
@@ -760,30 +942,30 @@ defineExpose({
                 class="inline-block h-2.5 w-2.5 rounded-full"
                 :style="{ backgroundColor: hoveredRoute.color }"
               />
-              <span class="font-bold text-slate-900">
+              <span class="font-bold text-slate-50">
                 车次 #{{ hoveredRoute.vehicleIndex + 1 }}
               </span>
             </div>
-            <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+            <span class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
               {{ Math.max(0, hoveredRoute.nodeIds.length - 2) }} 站点
             </span>
           </div>
-          <div class="mt-1.5 space-y-0.5 text-[11px] text-slate-600 tabular-nums">
+          <div class="mt-1.5 space-y-0.5 text-[11px] text-slate-400 tabular-nums">
             <div class="flex justify-between">
               <span>路线总里程</span>
-              <span class="font-semibold text-slate-900">
+              <span class="font-semibold text-slate-100">
                 {{ hoveredRoute.distance.toFixed(2) }} km
               </span>
             </div>
             <div class="flex justify-between">
               <span>装载 / 满载率</span>
-              <span class="font-semibold text-slate-900">
+              <span class="font-semibold text-slate-100">
                 {{ hoveredRoute.totalLoad }} ({{ (hoveredRoute.loadRate * 100).toFixed(1) }}%)
               </span>
             </div>
             <div class="flex justify-between">
               <span>车次总成本</span>
-              <span class="font-semibold text-slate-900">
+              <span class="font-semibold text-slate-100">
                 ¥{{ hoveredRoute.cost.toFixed(1) }}
               </span>
             </div>
@@ -792,23 +974,20 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 画布外置底部比例尺与坐标栏 -->
+    <!-- 底部比例尺与键鼠操作提示栏 -->
     <div
-      class="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/90 px-2.5 py-1 text-[10px] tabular-nums text-slate-600 sm:text-[11px]"
+      class="flex shrink-0 items-center justify-between gap-2 border-t border-slate-800 bg-slate-900/95 px-2.5 py-1 text-[10px] tabular-nums text-slate-400"
     >
-      <div class="flex items-center gap-1.5 font-medium">
-        <span class="inline-block h-1.5 w-5 border-x-2 border-b-2 border-slate-600" />
-        <span>200 单位 ≈ {{ (200 * distanceScale).toFixed(1) }} km</span>
+      <div class="flex shrink-0 items-center gap-1.5 font-medium whitespace-nowrap text-slate-300">
+        <span class="inline-block h-1.5 w-4 border-x-2 border-b-2 border-slate-400" />
+        <span>200单位≈{{ (200 * distanceScale).toFixed(1) }}km</span>
       </div>
-      <div class="truncate text-slate-500">
+      <div class="min-w-0 truncate text-right">
         <template v-if="cursorLogical">
-          坐标 ({{ cursorLogical.x.toFixed(0) }}, {{ cursorLogical.y.toFixed(0) }})
-        </template>
-        <template v-else-if="selectedVehicleIndex !== null || selectedNodeId !== null">
-          点空白处取消选中 · 拖拽移动节点
+          ({{ cursorLogical.x.toFixed(0) }}, {{ cursorLogical.y.toFixed(0) }})
         </template>
         <template v-else>
-          点空白加客户 ({{ defaultDemand }}) · 拖拽移动
+          双击加点 · 滚轮缩放 · 空格/中键拖
         </template>
       </div>
     </div>
