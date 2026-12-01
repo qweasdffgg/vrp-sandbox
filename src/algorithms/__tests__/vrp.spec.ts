@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { VehicleConfig, VrpNode, VrpSolution } from '../../types/vrp';
 import {
+  DEFAULT_DETOUR_FACTOR,
   INCOMPARABLE_BADGE_TEXT,
   buildDistanceMatrix,
   calculateRouteCost,
   calculateRouteDistanceKm,
+  computeMinVehiclesLowerBound,
   euclideanDistance,
   evaluateSolutionComparison,
+  resolveDetourFactor,
 } from '../distance';
 import { PRESET_SCENARIOS } from '../../presets/scenarios';
 import { solveNearestNeighbor } from '../nearestNeighbor';
@@ -461,5 +464,48 @@ describe('30-Node Random Benchmark & Worker Comparison', () => {
     // East customers together, West customers together
     const sortedGroups = improved.map((r) => [...r].sort().join(',')).sort();
     expect(sortedGroups).toEqual(['e1,e2', 'w1,w2']);
+  });
+
+  it('scales estimated distance by detourFactor and reports lower bound & localSearchStats', () => {
+    const industrial = PRESET_SCENARIOS[2];
+    expect(industrial.config.detourFactor).toBe(DEFAULT_DETOUR_FACTOR);
+    expect(resolveDetourFactor(0.5)).toBe(1.0);
+    expect(resolveDetourFactor(2.4)).toBe(1.6);
+
+    const lowerBound = computeMinVehiclesLowerBound(
+      industrial.nodes,
+      industrial.config.maxCapacity,
+    );
+    // 36 客户总需求 66.7，单车载重 18 -> ceil(66.7 / 18) = 4
+    expect(lowerBound).toBe(4);
+
+    const straightSol = solveClarkeWright2Opt(industrial.nodes, {
+      ...industrial.config,
+      detourFactor: 1.0,
+    });
+    const detourSol = solveClarkeWright2Opt(industrial.nodes, {
+      ...industrial.config,
+      detourFactor: 1.25,
+    });
+    expect(detourSol.metrics.totalDistance).toBeCloseTo(
+      straightSol.metrics.totalDistance * 1.25,
+      2,
+    );
+
+    const cwOnly = solveClarkeWright2Opt(industrial.nodes, industrial.config, {
+      level: 'cw_only',
+    });
+    const cwLs = solveClarkeWright2Opt(industrial.nodes, industrial.config, {
+      level: 'cw_2opt_ls',
+    });
+    expect(cwOnly.localSearchStats?.distanceSaved).toBe(0);
+    expect(cwOnly.localSearchStats?.distanceSavedPercent).toBe(0);
+    expect(cwLs.localSearchStats).toBeDefined();
+    expect(cwLs.localSearchStats!.initialDistance).toBeCloseTo(
+      cwOnly.metrics.totalDistance,
+      2,
+    );
+    expect(cwLs.localSearchStats!.distanceSaved).toBeGreaterThan(0);
+    expect(cwLs.localSearchStats!.distanceSavedPercent).toBeGreaterThan(0);
   });
 });

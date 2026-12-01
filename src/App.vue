@@ -7,11 +7,15 @@ import {
   toRaw,
   watch,
 } from 'vue';
-import { Minus, Plus, Trash2, X } from 'lucide-vue-next';
+import { Minus, Plus, SlidersHorizontal, Trash2, X } from 'lucide-vue-next';
 import {
   getOptimizationShortLabel,
   solveClarkeWright2Opt,
 } from './algorithms/clarkeWright2Opt';
+import {
+  DEFAULT_DETOUR_FACTOR,
+  resolveDetourFactor,
+} from './algorithms/distance';
 import { solveNearestNeighbor } from './algorithms/nearestNeighbor';
 import {
   DEFAULT_CAMERA,
@@ -50,8 +54,15 @@ import {
   type VrpWorkerResponse,
 } from './workers/vrp.worker';
 
-const ONBOARDING_STORAGE_KEY = 'vrp_sandbox_desktop_onboarding_v2';
+const QUICK_TIP_STORAGE_KEY = 'vrp_sandbox_quick_tip_dismissed_v1';
 const MIN_DESKTOP_WIDTH = 1024;
+const COMPACT_DESKTOP_MAX_WIDTH = 1440;
+const VIEW_MODE_CYCLE: readonly CanvasViewMode[] = [
+  'split',
+  'compare',
+  'optimized',
+  'baseline',
+];
 
 // 默认载入场景 3：多聚类工业园区配送
 const DEFAULT_SCENARIO = PRESET_SCENARIOS[2];
@@ -103,6 +114,32 @@ const isComputing = ref<boolean>(false);
 const viewMode = ref<CanvasViewMode>('split');
 const sharedCamera = ref<CanvasCamera>({ ...DEFAULT_CAMERA });
 const rightPanelCollapsed = ref<boolean>(false);
+const leftPanelManualCollapsed = ref<boolean>(false);
+const leftDrawerOpen = ref<boolean>(false);
+const showQuickTip = ref<boolean>(true);
+
+const isCompactDesktop = computed(
+  () =>
+    viewportWidth.value >= MIN_DESKTOP_WIDTH &&
+    viewportWidth.value <= COMPACT_DESKTOP_MAX_WIDTH,
+);
+const isDualCompareMode = computed(
+  () => viewMode.value === 'split' || viewMode.value === 'compare',
+);
+const useFloatingLeftDrawer = computed(
+  () => isCompactDesktop.value && isDualCompareMode.value,
+);
+const showDockedLeftPanel = computed(
+  () => !useFloatingLeftDrawer.value && !leftPanelManualCollapsed.value,
+);
+const isLeftPanelOpen = computed(() =>
+  useFloatingLeftDrawer.value
+    ? leftDrawerOpen.value
+    : !leftPanelManualCollapsed.value,
+);
+const detourFactor = computed(() =>
+  resolveDetourFactor(config.value.detourFactor, DEFAULT_DETOUR_FACTOR),
+);
 
 const selectedNodeId = ref<string | null>(null);
 const locatedNodeId = ref<string | null>(null);
@@ -294,6 +331,20 @@ function handleGlobalKeydown(event: KeyboardEvent) {
 
   if (showAlgorithmModal.value || event.altKey) return;
 
+  // Escape：关闭临时展开的参数抽屉
+  if (event.key === 'Escape' && leftDrawerOpen.value) {
+    event.preventDefault();
+    leftDrawerOpen.value = false;
+    return;
+  }
+
+  // Tab：在左右分屏 / 叠层对比 / 单图优化 / 单图基准间快速循环切换
+  if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    handleCycleViewMode();
+    return;
+  }
+
   // R：复位画布视角
   if (key === 'r' && !event.shiftKey) {
     event.preventDefault();
@@ -345,10 +396,30 @@ function handleWindowResize() {
   viewportWidth.value = window.innerWidth;
 }
 
+watch(useFloatingLeftDrawer, (floating) => {
+  if (!floating) {
+    leftDrawerOpen.value = false;
+  }
+});
+
 watch(viewMode, () => {
   selectedRouteTarget.value = null;
   hoveredRouteTarget.value = null;
 });
+
+function handleToggleLeftPanel() {
+  if (useFloatingLeftDrawer.value) {
+    leftDrawerOpen.value = !leftDrawerOpen.value;
+  } else {
+    leftPanelManualCollapsed.value = !leftPanelManualCollapsed.value;
+  }
+}
+
+function handleCycleViewMode() {
+  const idx = VIEW_MODE_CYCLE.indexOf(viewMode.value);
+  const nextIdx = (idx + 1) % VIEW_MODE_CYCLE.length;
+  viewMode.value = VIEW_MODE_CYCLE[nextIdx];
+}
 
 watch(canAnimate, (available) => {
   if (!available && animating.value) {
@@ -409,12 +480,13 @@ function scheduleSolve(immediate = false) {
 }
 
 onMounted(() => {
+  // 首屏彻底移除阻断式引导弹窗；仅恢复右下角单行快捷提示的本地关闭记忆
   try {
-    if (localStorage.getItem(ONBOARDING_STORAGE_KEY) !== '1') {
-      showOnboarding.value = true;
+    if (localStorage.getItem(QUICK_TIP_STORAGE_KEY) === '1') {
+      showQuickTip.value = false;
     }
   } catch {
-    showOnboarding.value = false;
+    showQuickTip.value = true;
   }
 
   window.addEventListener('resize', handleWindowResize);
@@ -463,8 +535,12 @@ onBeforeUnmount(() => {
 
 function handleDismissOnboarding() {
   showOnboarding.value = false;
+}
+
+function handleDismissQuickTip() {
+  showQuickTip.value = false;
   try {
-    localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+    localStorage.setItem(QUICK_TIP_STORAGE_KEY, '1');
   } catch {
     // 忽略隐私模式存储异常
   }
@@ -708,6 +784,7 @@ function handleImportScenario(payload: {
       :undo-count="historyStack.length"
       :can-redo="redoStack.length > 0"
       :redo-count="redoStack.length"
+      :left-panel-open="isLeftPanelOpen"
       :right-panel-collapsed="rightPanelCollapsed"
       :nodes="nodes"
       :config="config"
@@ -726,13 +803,16 @@ function handleImportScenario(payload: {
       @io-notice="handleIoNotice"
       @open-algorithm-modal="showAlgorithmModal = true"
       @open-onboarding="showOnboarding = true"
+      @toggle-left-panel="handleToggleLeftPanel"
       @toggle-right-panel="rightPanelCollapsed = !rightPanelCollapsed"
     />
 
     <!-- 三栏工作台主体（各自独立局部滚动，画布零滚动） -->
-    <div class="flex min-h-0 flex-1 overflow-hidden">
-      <!-- 左侧固定参数与绘图控制栏（300px） -->
+    <div class="relative flex min-h-0 flex-1 overflow-hidden">
+      <!-- 左侧固定参数与绘图控制栏（宽屏 >1440px 或单图模式下停靠） -->
       <aside
+        v-if="showDockedLeftPanel"
+        data-testid="left-docked-panel"
         class="workbench-scroll h-full w-[300px] shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/65 p-3"
       >
         <ControlPanel
@@ -748,9 +828,71 @@ function handleImportScenario(payload: {
         />
       </aside>
 
+      <!-- 1024~1440px 紧凑屏双算法对比模式：悬浮参数抽屉与遮罩 -->
+      <div
+        v-if="useFloatingLeftDrawer && leftDrawerOpen"
+        class="absolute inset-0 z-30 flex"
+      >
+        <aside
+          data-testid="left-drawer-overlay"
+          class="workbench-scroll relative z-10 flex h-full w-[300px] shrink-0 flex-col border-r border-slate-700 bg-slate-900/98 shadow-2xl"
+        >
+          <div
+            class="flex shrink-0 items-center justify-between border-b border-slate-800 px-3.5 py-2.5 text-xs"
+          >
+            <span class="flex items-center gap-1.5 font-bold text-slate-100">
+              <SlidersHorizontal class="h-3.5 w-3.5 text-indigo-400" />
+              参数与约束面板
+            </span>
+            <button
+              type="button"
+              aria-label="收起参数面板"
+              @click="leftDrawerOpen = false"
+              class="rounded-md p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+          <div class="workbench-scroll flex-1 overflow-y-auto p-3">
+            <ControlPanel
+              :config="config"
+              :nodes="nodes"
+              :selected-node="selectedNode"
+              :random-seed="randomSeed"
+              @generate-random="handleGenerateRandom"
+              @update:random-seed="randomSeed = $event"
+              @update:config="handleUpdateConfig"
+              @update-node="handleUpdateNode"
+              @delete-node="handleDeleteNode"
+            />
+          </div>
+        </aside>
+        <div
+          class="flex-1 bg-slate-950/45 backdrop-blur-[1px]"
+          @click="leftDrawerOpen = false"
+        />
+      </div>
+
+      <!-- 左侧折叠态悬浮展开触发钮（不挤占主画布宽度） -->
+      <button
+        v-if="!showDockedLeftPanel && !leftDrawerOpen"
+        type="button"
+        data-testid="floating-open-params"
+        title="点击临时展开左侧参数面板"
+        @click="handleToggleLeftPanel"
+        class="absolute top-1/2 left-0 z-20 flex -translate-y-1/2 flex-col items-center gap-1 rounded-r-xl border border-l-0 border-indigo-500/40 bg-slate-900/95 px-1.5 py-2.5 text-[10px] font-semibold text-indigo-200 shadow-lg transition hover:border-indigo-400 hover:bg-indigo-950/90 hover:text-white"
+      >
+        <SlidersHorizontal class="h-3.5 w-3.5 text-indigo-400" />
+        <span class="[writing-mode:vertical-rl]">参数</span>
+      </button>
+
       <!-- 中央自适应主画布工作区 -->
       <main
-        class="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-hidden bg-slate-950 p-3"
+        data-testid="center-canvas-workspace"
+        :class="[
+          'flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden bg-slate-950',
+          useFloatingLeftDrawer ? 'p-2' : 'p-3',
+        ]"
       >
         <InsightBanner
           :baseline-solution="baselineSolution"
@@ -760,11 +902,14 @@ function handleImportScenario(payload: {
               ? baselineSolution.unassignedNodeIds.length
               : optimizedSolution.unassignedNodeIds.length
           "
+          :view-mode="viewMode"
           :zoom-percent="zoomPercent"
           :is-default-camera="isDefaultCamera"
           :io-notice="ioNotice"
           @reset-camera="handleResetCamera"
           @dismiss-notice="ioNotice = null"
+          @cycle-view-mode="handleCycleViewMode"
+          @update:view-mode="viewMode = $event"
         />
 
         <!-- 分屏模式下的共用就地节点编辑条（避免左右双画布重复出现导致高度不对齐） -->
@@ -902,6 +1047,7 @@ function handleImportScenario(payload: {
               :animating="animating"
               :animation-speed="animationSpeed"
               :distance-scale="config.distanceScale"
+              :detour-factor="detourFactor"
               :max-capacity="config.maxCapacity"
               :show-inline-editor="false"
               @update:camera="sharedCamera = $event"
@@ -948,6 +1094,7 @@ function handleImportScenario(payload: {
               :animating="animating"
               :animation-speed="animationSpeed"
               :distance-scale="config.distanceScale"
+              :detour-factor="detourFactor"
               :max-capacity="config.maxCapacity"
               :show-inline-editor="false"
               @update:camera="sharedCamera = $event"
@@ -999,6 +1146,7 @@ function handleImportScenario(payload: {
             :animating="animating"
             :animation-speed="animationSpeed"
             :distance-scale="config.distanceScale"
+            :detour-factor="detourFactor"
             :max-capacity="config.maxCapacity"
             @update:camera="sharedCamera = $event"
             @reset-camera="handleResetCamera"
@@ -1032,11 +1180,14 @@ function handleImportScenario(payload: {
         </div>
       </main>
 
-      <!-- 右侧固定 KPI、告警诊断与车次联动栏（360px，可折叠） -->
+      <!-- 右侧 KPI、告警诊断与车次联动栏（紧凑双算法对比模式自适应 22vw 保证双画布 >= 75%，宽屏固定 360px） -->
       <aside
         v-if="!rightPanelCollapsed"
         data-testid="right-diagnostic-panel"
-        class="workbench-scroll h-full w-[360px] shrink-0 overflow-y-auto border-l border-slate-800 bg-slate-900/65 p-3"
+        :class="[
+          'workbench-scroll h-full shrink-0 overflow-y-auto border-l border-slate-800 bg-slate-900/65',
+          useFloatingLeftDrawer ? 'w-[clamp(240px,22vw,310px)] p-2.5' : 'w-[360px] p-3',
+        ]"
       >
         <KpiDashboard
           :baseline-solution="baselineSolution"
@@ -1054,7 +1205,34 @@ function handleImportScenario(payload: {
       </aside>
     </div>
 
-    <!-- 桌面操作指南弹窗 -->
+    <!-- 右下角非阻断、可关闭的单行快捷提示条（不遮挡画布，关闭状态写入 localStorage） -->
+    <footer
+      v-if="showQuickTip"
+      data-testid="bottom-quick-tip"
+      class="flex h-7 shrink-0 items-center justify-end gap-3 border-t border-slate-800 bg-slate-900/95 px-3 text-[11px] text-slate-400 select-none"
+    >
+      <span class="truncate">
+        快捷操作：<strong class="text-slate-200">双击空白</strong>加点 ·
+        <strong class="text-slate-200">滚轮</strong>缩放 ·
+        <strong class="text-slate-200">中键/空格拖</strong>平移 ·
+        <strong class="text-slate-200">Tab</strong> 切分屏/叠层/单图 ·
+        <strong class="text-slate-200">Space</strong> 重算 ·
+        <strong class="text-slate-200">R</strong> 复位 ·
+        <strong class="text-slate-200">Del</strong> 删点
+      </span>
+      <button
+        type="button"
+        data-testid="dismiss-quick-tip"
+        aria-label="关闭快捷提示"
+        title="不再显示此快捷提示"
+        @click="handleDismissQuickTip"
+        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
+    </footer>
+
+    <!-- 使用说明弹窗（仅通过顶部“使用说明”按钮按需打开，绝不阻断首屏） -->
     <OnboardingTour
       :open="showOnboarding"
       @close="handleDismissOnboarding"

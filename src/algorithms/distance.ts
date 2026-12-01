@@ -8,6 +8,39 @@ import type {
   VrpSolution,
 } from '../types/vrp';
 
+export const DEFAULT_DETOUR_FACTOR = 1.25;
+export const MIN_DETOUR_FACTOR = 1.0;
+export const MAX_DETOUR_FACTOR = 1.6;
+
+/** 解析并钳制路网迂回系数；未传入时使用 fallback（算法低层调用默认 1.0，预设与工作台默认 1.25） */
+export function resolveDetourFactor(
+  value?: number,
+  fallback = 1,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Number(
+    Math.max(MIN_DETOUR_FACTOR, Math.min(MAX_DETOUR_FACTOR, value)).toFixed(2),
+  );
+}
+
+/** 计算 CVRP 理论最少车数下界：ceil(总需求 / 单车最大载重) */
+export function computeMinVehiclesLowerBound(
+  nodes: readonly VrpNode[],
+  maxCapacity: number,
+): number {
+  if (!Number.isFinite(maxCapacity) || maxCapacity <= 0) return 0;
+  let totalDemand = 0;
+  for (const node of nodes) {
+    if (node.type === 'customer' && Number.isFinite(node.demand) && node.demand > 0) {
+      totalDemand += node.demand;
+    }
+  }
+  if (totalDemand <= 1e-9) return 0;
+  return Math.ceil((totalDemand - 1e-9) / maxCapacity);
+}
+
 export const ROUTE_COLORS: readonly string[] = [
   '#2563eb', // 亮蓝
   '#10b981', // 翡翠绿
@@ -42,13 +75,15 @@ export function euclideanDistance(
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-/** 构建 N x N 对称欧几里得距离矩阵与实际公里数矩阵 */
+/** 构建 N x N 对称欧几里得距离矩阵与估算公里数矩阵（估算里程 = 平面直线距离 × 比例尺 × 路网迂回系数） */
 export function buildDistanceMatrix(
   nodes: VrpNode[],
   distanceScale: number,
+  detourFactor = 1,
 ): DistanceMatrix {
   const n = nodes.length;
   const scale = Number.isFinite(distanceScale) ? Math.max(0, distanceScale) : 0;
+  const detour = resolveDetourFactor(detourFactor, 1);
   const indexById = new Map<string, number>();
   const raw: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
   const km: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
@@ -60,7 +95,7 @@ export function buildDistanceMatrix(
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       const distRaw = euclideanDistance(nodes[i], nodes[j]);
-      const distKm = distRaw * scale;
+      const distKm = distRaw * scale * detour;
       raw[i][j] = distRaw;
       raw[j][i] = distRaw;
       km[i][j] = distKm;
@@ -118,14 +153,16 @@ export function calculatePathRawDistance(
   return total;
 }
 
-/** 计算单条路线的实际总里程（km） */
+/** 计算单条路线的估算总里程（km） */
 export function calculateRouteDistanceKm(
   nodeIds: string[],
   nodeMap: ReadonlyMap<string, VrpNode>,
   distanceScale: number,
   matrix?: DistanceMatrix,
+  detourFactor = 1,
 ): number {
   const scale = Number.isFinite(distanceScale) ? Math.max(0, distanceScale) : 0;
+  const detour = resolveDetourFactor(detourFactor, 1);
   let total = 0;
   for (let i = 0; i < nodeIds.length - 1; i++) {
     const fromId = nodeIds[i];
@@ -140,7 +177,7 @@ export function calculateRouteDistanceKm(
     const from = nodeMap.get(fromId);
     const to = nodeMap.get(toId);
     if (from && to) {
-      total += euclideanDistance(from, to) * scale;
+      total += euclideanDistance(from, to) * scale * detour;
     }
   }
   return total;
@@ -175,6 +212,7 @@ export function buildVehicleRoute(
     nodeMap,
     config.distanceScale,
     matrix,
+    resolveDetourFactor(config.detourFactor, 1),
   );
   const rawLoad = customerIds.reduce((sum, id) => {
     const node = nodeMap.get(id);

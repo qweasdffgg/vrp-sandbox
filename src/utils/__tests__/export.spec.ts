@@ -17,6 +17,9 @@ describe('Dispatch CSV & Scenario JSON Export/Import', () => {
     expect(csv).toContain('车次编号,路径节点ID序列,途经站点序列');
     expect(csv).toContain('车次 #1');
     expect(csv).toContain('方案汇总');
+    expect(csv).toContain('路网迂回系数');
+    expect(csv).toContain('估算里程 = 平面直线距离');
+    expect(csv).toContain('不含真实路网/交通/时间窗约束');
   });
 
   it('round-trips scenario JSON accurately and rejects invalid JSON', () => {
@@ -30,6 +33,7 @@ describe('Dispatch CSV & Scenario JSON Export/Import', () => {
 
     expect(parsed.nodes).toHaveLength(scenario3.nodes.length);
     expect(parsed.config?.maxCapacity).toBe(scenario3.config.maxCapacity);
+    expect(parsed.config?.detourFactor).toBe(scenario3.config.detourFactor);
     expect(parsed.name).toBe(scenario3.name);
 
     expect(() => parseScenarioJson('{ bad')).toThrow(/JSON 解析失败/);

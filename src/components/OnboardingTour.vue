@@ -25,24 +25,24 @@ const stepIndex = ref(0);
 const steps = [
   {
     title: '① 光标缩放与键鼠编辑',
-    badge: '桌面工作台',
+    badge: '桌面交互',
     icon: MousePointerClick,
     description:
-      '双击画布空白处快速新增客户点，左键拖拽移动节点，滚轮以光标为中心缩放，中键或空格+左键拖拽平移，按 R 一键复位视角。',
+      '双击画布空白处新增客户点，左键拖拽调整节点，滚轮以光标为中心缩放，中键或空格+左键拖拽平移，按 R 一键复位视角。',
   },
   {
-    title: '② 分屏同步对比与双向联动',
-    badge: '双算法引擎',
+    title: '② 分屏、叠层与 Tab 快切',
+    badge: '空间效率',
     icon: GitCompareArrows,
     description:
-      '默认左右分屏并同步缩放平移视角，直观对比最近邻与跨路径增强方案；悬停画布路径与右侧车次列表双向高亮，点击未分配告警条目自动定位节点。',
+      '1024–1440px 屏幕双算法对比自动折叠左栏并支持悬浮临时展开；随时按 Tab 在「左右分屏 ↔ 叠层对比 ↔ 单图优化 ↔ 单图基准」间循环切换。',
   },
   {
-    title: '③ 全局快捷键与模型文档',
-    badge: '高效调度',
+    title: '③ 迂回系数、下界与快捷键',
+    badge: '透明口径',
     icon: BookOpen,
     description:
-      '支持 Ctrl+Z / Ctrl+Shift+Z 撤销重做、Space 立即重算、Delete 删除选中节点；点击顶部「文档」可查看 CVRP 约束公式与跨路径搜索原理。',
+      '支持调节路网迂回系数 (1.0–1.6) 并查看理论最少车数下界与局部搜索降幅；全局支持 Ctrl+Z / Ctrl+Shift+Z 撤销重做、Space 重算与 Delete 删点。',
   },
 ] as const;
 
@@ -100,8 +100,9 @@ onBeforeUnmount(() => {
     <aside
       v-if="open"
       role="dialog"
-      aria-label="操作指南"
-      class="fixed bottom-5 left-1/2 z-40 w-[430px] -translate-x-1/2 rounded-2xl border border-indigo-500/40 bg-slate-900/95 p-4 text-slate-100 shadow-2xl backdrop-blur-xs"
+      aria-label="使用说明"
+      data-testid="usage-guide-dialog"
+      class="fixed top-16 right-4 z-50 w-[420px] rounded-2xl border border-indigo-500/40 bg-slate-900/95 p-4 text-slate-100 shadow-2xl backdrop-blur-xs"
     >
       <div class="flex items-start justify-between gap-2">
         <div class="flex items-center gap-2">
@@ -112,14 +113,14 @@ onBeforeUnmount(() => {
           </div>
           <div>
             <div class="flex items-center gap-1.5">
-              <span class="text-xs font-bold text-slate-50">桌面工作台操作指南</span>
+              <span class="text-xs font-bold text-slate-50">使用说明与快捷键</span>
               <span
                 class="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-300"
               >
                 {{ stepIndex + 1 }} / {{ steps.length }}
               </span>
             </div>
-            <p class="text-[10px] text-slate-400">3 步掌握分屏对比与键鼠快捷键</p>
+            <p class="text-[10px] text-slate-400">可随时在顶部工具栏「使用说明」重新打开</p>
           </div>
         </div>
 

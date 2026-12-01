@@ -20,6 +20,8 @@ export interface VehicleConfig {
   maxVehicles: number;
   /** 坐标系 1 单位对应的实际公里数（如 0.05 表示 1000 像素 = 50 公里） */
   distanceScale: number;
+  /** 路网迂回系数（默认 1.25，范围 1.0 ~ 1.6；估算里程 = 平面直线距离 × 比例尺 × 迂回系数） */
+  detourFactor?: number;
   /** 每公里运输成本（元/km） */
   costPerKm: number;
   /** 单车固定出车成本（元/车） */
@@ -57,10 +59,27 @@ export interface UnservedClient {
   reason: UnservedReason;
 }
 
+/** 局部搜索相对初始构造解（CW 初始合并解）的里程改善统计 */
+export interface LocalSearchStats {
+  /** 局部搜索前初始解估算里程（km） */
+  initialDistance: number;
+  /** 局部搜索后最终解估算里程（km） */
+  finalDistance: number;
+  /** 局部搜索较初始解缩短里程（km） */
+  distanceSaved: number;
+  /** 局部搜索较初始解的里程降幅（%） */
+  distanceSavedPercent: number;
+  /** 初始解服务客户数 */
+  initialServedCount: number;
+  /** 最终解服务客户数 */
+  finalServedCount: number;
+}
+
 /** 单次算法求解结果 */
 export interface VrpSolution {
   algorithm: AlgorithmType;
   optimizationLevel?: OptimizationLevel;
+  localSearchStats?: LocalSearchStats;
   routes: VehicleRoute[];
   /** 已成功服务的客户数量 */
   servedCount: number;

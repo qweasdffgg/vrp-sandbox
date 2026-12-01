@@ -1,3 +1,4 @@
+import { DEFAULT_DETOUR_FACTOR } from '../algorithms/distance';
 import type { VehicleConfig, VrpNode } from '../types/vrp';
 
 export interface PresetScenario {
@@ -70,6 +71,7 @@ const URBAN_UNIFORM_SCENARIO: PresetScenario = {
     maxCapacity: 12,
     maxVehicles: 6,
     distanceScale: 0.05,
+    detourFactor: DEFAULT_DETOUR_FACTOR,
     costPerKm: 4.5,
     fixedCostPerVehicle: 180,
   },
@@ -114,6 +116,7 @@ const SUBURBAN_DISCRETE_SCENARIO: PresetScenario = {
     maxCapacity: 15,
     maxVehicles: 8,
     distanceScale: 0.08,
+    detourFactor: DEFAULT_DETOUR_FACTOR,
     costPerKm: 5.8,
     fixedCostPerVehicle: 260,
   },
@@ -152,6 +155,7 @@ const INDUSTRIAL_CLUSTERS_SCENARIO: PresetScenario = {
     maxCapacity: 18,
     maxVehicles: 6,
     distanceScale: 0.06,
+    detourFactor: DEFAULT_DETOUR_FACTOR,
     costPerKm: 5.0,
     fixedCostPerVehicle: 220,
   },
@@ -286,6 +290,7 @@ export function generateRandomScenario(
       maxCapacity: 15,
       maxVehicles: Math.max(4, Math.ceil(count / 4.5)),
       distanceScale: 0.05,
+      detourFactor: DEFAULT_DETOUR_FACTOR,
       costPerKm: 4.8,
       fixedCostPerVehicle: 200,
     },

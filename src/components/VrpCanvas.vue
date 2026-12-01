@@ -41,6 +41,7 @@ const props = withDefaults(
     animating?: boolean;
     animationSpeed?: number;
     distanceScale?: number;
+    detourFactor?: number;
     maxCapacity?: number;
     defaultDemand?: number;
     showInlineEditor?: boolean;
@@ -60,6 +61,7 @@ const props = withDefaults(
     animating: false,
     animationSpeed: 1,
     distanceScale: 0.05,
+    detourFactor: 1.25,
     maxCapacity: 15,
     defaultDemand: 1.5,
     showInlineEditor: true,
@@ -980,7 +982,7 @@ defineExpose({
     >
       <div class="flex shrink-0 items-center gap-1.5 font-medium whitespace-nowrap text-slate-300">
         <span class="inline-block h-1.5 w-4 border-x-2 border-b-2 border-slate-400" />
-        <span>200单位≈{{ (200 * distanceScale).toFixed(1) }}km</span>
+        <span>直线200≈{{ (200 * distanceScale).toFixed(1) }}km · 迂回×{{ detourFactor.toFixed(2) }}</span>
       </div>
       <div class="min-w-0 truncate text-right">
         <template v-if="cursorLogical">

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import {
+  ChevronDown,
+  ChevronRight,
+  Coins,
   Dices,
   Keyboard,
   MapPin,
@@ -10,12 +13,13 @@ import {
   Warehouse,
 } from 'lucide-vue-next';
 import {
-  generateRandomSeedString,
-} from '../presets/scenarios';
-import type {
-  VehicleConfig,
-  VrpNode,
-} from '../types/vrp';
+  DEFAULT_DETOUR_FACTOR,
+  MAX_DETOUR_FACTOR,
+  MIN_DETOUR_FACTOR,
+  resolveDetourFactor,
+} from '../algorithms/distance';
+import { generateRandomSeedString } from '../presets/scenarios';
+import type { VehicleConfig, VrpNode } from '../types/vrp';
 
 const props = defineProps<{
   config: VehicleConfig;
@@ -37,6 +41,11 @@ const emit = defineEmits<{
 
 const randomCount = ref(28);
 
+// 低频高级参数默认折叠，增加留白并降低视觉拥挤感
+const showCostAdvanced = ref(false);
+const showRandomGenerator = ref(false);
+const showShortcutCheat = ref(false);
+
 const customers = computed(() =>
   props.nodes.filter((n) => n.type === 'customer'),
 );
@@ -53,6 +62,10 @@ const capacityLoadPercent = computed(() => {
   if (fleetCapacity.value <= 0) return 100;
   return Math.min(100, (totalDemand.value / fleetCapacity.value) * 100);
 });
+
+const detourFactor = computed(() =>
+  resolveDetourFactor(props.config.detourFactor, DEFAULT_DETOUR_FACTOR),
+);
 
 function clampRandomCount(): number {
   const raw = Number(randomCount.value);
@@ -87,6 +100,9 @@ function updateConfigField(key: keyof VehicleConfig, rawValue: number) {
   if (key === 'maxCapacity') value = Math.max(1, value);
   if (key === 'maxVehicles') value = Math.max(1, Math.round(value));
   if (key === 'distanceScale') value = Math.max(0.005, value);
+  if (key === 'detourFactor') {
+    value = resolveDetourFactor(value, DEFAULT_DETOUR_FACTOR);
+  }
   if (key === 'costPerKm') value = Math.max(0, value);
   if (key === 'fixedCostPerVehicle') value = Math.max(0, value);
 
@@ -115,78 +131,13 @@ function handleNodeLabelChange(label: string) {
 </script>
 
 <template>
-  <div class="space-y-3 text-xs text-slate-200">
-    <!-- 随机算例生成与 Seed 控制 -->
-    <section class="rounded-xl border border-slate-800 bg-slate-900/90 p-3">
-      <div class="mb-2 flex items-center justify-between">
-        <h2 class="text-[11px] font-bold tracking-wide text-slate-200">
-          随机路网与可复现种子
-        </h2>
-        <span class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-          Mulberry32
-        </span>
-      </div>
-
-      <div class="space-y-2">
-        <div class="flex items-center gap-2">
-          <div class="flex flex-1 items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-[11px]">
-            <span class="text-slate-400">点数 (15~50)</span>
-            <input
-              v-model.number="randomCount"
-              type="number"
-              min="15"
-              max="50"
-              aria-label="随机客户点数"
-              @blur="clampRandomCount"
-              class="w-12 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-center font-semibold text-slate-100 outline-none focus:border-indigo-500"
-            />
-          </div>
-          <button
-            type="button"
-            @click="handleGenerateRandomClick"
-            class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-indigo-500"
-          >
-            <Shuffle class="h-3.5 w-3.5" />
-            随机生成
-          </button>
-        </div>
-
-        <div class="flex items-center gap-1.5">
-          <div class="flex flex-1 items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-[11px]">
-            <span class="shrink-0 text-slate-400">种子</span>
-            <input
-              type="text"
-              aria-label="随机种子"
-              placeholder="输入数字或字符"
-              :value="randomSeed"
-              @input="
-                emit(
-                  'update:randomSeed',
-                  ($event.target as HTMLInputElement).value,
-                )
-              "
-              class="w-full min-w-0 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-left font-mono text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-500"
-            />
-          </div>
-          <button
-            type="button"
-            title="生成新种子并刷新路网"
-            @click="handleRollNewSeed"
-            class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-indigo-500/50 hover:bg-slate-700"
-          >
-            <Dices class="h-3.5 w-3.5 text-indigo-400" />
-            换一个
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 车辆与成本约束参数 -->
-    <section class="rounded-xl border border-slate-800 bg-slate-900/90 p-3">
-      <div class="mb-2 flex items-center justify-between">
-        <h2 class="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-200">
+  <div class="space-y-3.5 text-xs text-slate-200">
+    <!-- 核心高频参数：运力约束 + 路网迂回系数 -->
+    <section class="rounded-xl border border-slate-800 bg-slate-900/90 p-3.5">
+      <div class="mb-2.5 flex items-center justify-between">
+        <h2 class="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-100">
           <SlidersHorizontal class="h-3.5 w-3.5 text-indigo-400" />
-          车辆与成本约束
+          核心运力与路网估算
         </h2>
         <span
           :class="[
@@ -196,12 +147,12 @@ function handleNodeLabelChange(label: string) {
               : 'bg-indigo-500/20 text-indigo-300',
           ]"
         >
-          {{ totalDemand }} / {{ fleetCapacity }}
+          需求 {{ totalDemand }} / 运力 {{ fleetCapacity }}
         </span>
       </div>
 
       <!-- 总运力覆盖条 -->
-      <div class="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+      <div class="mb-3.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
         <div
           :class="[
             'h-full rounded-full transition-all',
@@ -211,11 +162,11 @@ function handleNodeLabelChange(label: string) {
         />
       </div>
 
-      <div class="space-y-3 text-[11px]">
+      <div class="space-y-3.5 text-[11px]">
         <!-- 单车最大载重 -->
         <div>
           <div class="mb-1 flex items-center justify-between">
-            <span class="text-slate-400">单车最大载重</span>
+            <span class="text-slate-300">单车最大载重</span>
             <input
               type="number"
               min="1"
@@ -252,7 +203,7 @@ function handleNodeLabelChange(label: string) {
         <!-- 可用车辆上限 -->
         <div>
           <div class="mb-1 flex items-center justify-between">
-            <span class="text-slate-400">可用车辆上限 (辆)</span>
+            <span class="text-slate-300">可用车辆上限 (辆)</span>
             <input
               type="number"
               min="1"
@@ -286,97 +237,60 @@ function handleNodeLabelChange(label: string) {
           />
         </div>
 
-        <!-- 比例尺 (km/单位) -->
-        <div>
+        <!-- 路网迂回系数 -->
+        <div class="rounded-lg border border-slate-800/90 bg-slate-950/60 p-2.5">
           <div class="mb-1 flex items-center justify-between">
-            <span class="text-slate-400">
-              比例尺 (全图 = {{ (1000 * config.distanceScale).toFixed(0) }} km)
-            </span>
+            <span class="font-medium text-slate-200">路网迂回系数</span>
             <input
               type="number"
-              min="0.005"
-              max="0.5"
-              step="0.005"
-              aria-label="比例尺"
-              :value="config.distanceScale"
+              :min="MIN_DETOUR_FACTOR"
+              :max="MAX_DETOUR_FACTOR"
+              step="0.05"
+              data-testid="detour-factor-input"
+              aria-label="路网迂回系数"
+              :value="detourFactor"
               @input="
                 updateConfigField(
-                  'distanceScale',
+                  'detourFactor',
                   Number(($event.target as HTMLInputElement).value),
                 )
               "
-              class="w-16 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-right font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
+              class="w-16 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-right font-semibold tabular-nums text-indigo-300 outline-none focus:border-indigo-500"
             />
           </div>
           <input
             type="range"
-            min="0.01"
-            max="0.2"
-            step="0.005"
-            aria-label="比例尺滑块"
-            :value="Math.min(0.2, config.distanceScale)"
+            :min="MIN_DETOUR_FACTOR"
+            :max="MAX_DETOUR_FACTOR"
+            step="0.05"
+            aria-label="路网迂回系数滑块"
+            :value="detourFactor"
             @input="
               updateConfigField(
-                'distanceScale',
+                'detourFactor',
                 Number(($event.target as HTMLInputElement).value),
               )
             "
             class="w-full accent-indigo-500"
           />
-        </div>
-
-        <!-- 每公里运费 & 单车固定出车费 -->
-        <div class="grid grid-cols-2 gap-2 pt-0.5">
-          <label class="block">
-            <span class="mb-1 block text-[10.5px] text-slate-400">
-              每公里运费 (元)
-            </span>
-            <input
-              type="number"
-              min="0"
-              max="100"
-              step="0.5"
-              :value="config.costPerKm"
-              @input="
-                updateConfigField(
-                  'costPerKm',
-                  Number(($event.target as HTMLInputElement).value),
-                )
-              "
-              class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
-            />
-          </label>
-          <label class="block">
-            <span class="mb-1 block text-[10.5px] text-slate-400">
-              固定出车费 (元)
-            </span>
-            <input
-              type="number"
-              min="0"
-              max="5000"
-              step="10"
-              :value="config.fixedCostPerVehicle"
-              @input="
-                updateConfigField(
-                  'fixedCostPerVehicle',
-                  Number(($event.target as HTMLInputElement).value),
-                )
-              "
-              class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
-            />
-          </label>
+          <p class="mt-1 text-[10px] leading-snug text-slate-400">
+            估算里程 = 平面直线距离 × 比例尺 × <strong class="text-slate-200">{{ detourFactor.toFixed(2) }}</strong>（范围 1.0–1.6）
+          </p>
         </div>
       </div>
     </section>
 
-    <!-- 节点绘制与编辑面板 -->
-    <section class="rounded-xl border border-slate-800 bg-slate-900/90 p-3">
-      <h2 class="mb-2 flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-200">
+    <!-- 选中节点编辑（仅选中时展开，平时保持面板清爽留白） -->
+    <section
+      v-if="selectedNode"
+      class="rounded-xl border border-indigo-500/35 bg-slate-900/90 p-3.5"
+    >
+      <h2 class="mb-2.5 flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-100">
         <MapPin class="h-3.5 w-3.5 text-indigo-400" />
-        节点属性与绘图区 ({{ customers.length }} 客户)
+        选中节点属性
       </h2>
 
-      <div v-if="selectedNode" class="space-y-2.5 text-[11px]">
+      <div class="space-y-2.5 text-[11px]">
         <div class="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5">
           <div class="flex items-center gap-1.5">
             <Warehouse
@@ -451,28 +365,221 @@ function handleNodeLabelChange(label: string) {
         </div>
 
         <p v-else class="text-[10.5px] text-slate-400">
-          配送中心需求量固定为 0，直接在画布中左键拖拽即可调整位置。
+          配送中心需求量固定为 0，可在画布中左键拖拽调整位置。
         </p>
       </div>
+    </section>
 
-      <!-- 桌面键鼠快捷键速查卡 -->
-      <div
-        v-else
-        class="space-y-1.5 rounded-lg border border-dashed border-slate-800 bg-slate-950/70 p-2.5 text-[10.5px] text-slate-400"
+    <!-- 低频折叠面板 1：成本与比例尺参数 -->
+    <section class="rounded-xl border border-slate-800 bg-slate-900/80">
+      <button
+        type="button"
+        data-testid="accordion-cost-params"
+        @click="showCostAdvanced = !showCostAdvanced"
+        class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-slate-800/50"
       >
-        <div class="flex items-center gap-1.5 font-semibold text-slate-300">
-          <Keyboard class="h-3.5 w-3.5 text-indigo-400" />
-          桌面键鼠交互指南
+        <div class="flex items-center gap-1.5">
+          <ChevronDown v-if="showCostAdvanced" class="h-3.5 w-3.5 text-slate-400" />
+          <ChevronRight v-else class="h-3.5 w-3.5 text-slate-400" />
+          <Coins class="h-3.5 w-3.5 text-amber-400" />
+          <span class="text-[11px] font-semibold text-slate-200">成本与比例尺</span>
         </div>
-        <div class="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]">
-          <span><strong class="text-slate-200">双击空白</strong>：新增客户</span>
-          <span><strong class="text-slate-200">滚轮</strong>：光标缩放</span>
-          <span><strong class="text-slate-200">中键/空格拖</strong>：平移视角</span>
-          <span><strong class="text-slate-200">R</strong>：视角复位 100%</span>
-          <span><strong class="text-slate-200">Space</strong>：运行/重算</span>
-          <span><strong class="text-slate-200">Del</strong>：删选中节点</span>
-          <span class="col-span-2"><strong class="text-slate-200">Ctrl+Z / Ctrl+Shift+Z</strong>：撤销 / 重做</span>
+        <span class="font-mono text-[10px] tabular-nums text-slate-400">
+          ¥{{ config.costPerKm }}/km · ¥{{ config.fixedCostPerVehicle }}
+        </span>
+      </button>
+
+      <div
+        v-if="showCostAdvanced"
+        class="space-y-3 border-t border-slate-800 px-3.5 pt-3 pb-3.5 text-[11px]"
+      >
+        <div>
+          <div class="mb-1 flex items-center justify-between">
+            <span class="text-slate-400">
+              比例尺 (全图直线 = {{ (1000 * config.distanceScale).toFixed(0) }} km)
+            </span>
+            <input
+              type="number"
+              min="0.005"
+              max="0.5"
+              step="0.005"
+              aria-label="比例尺"
+              :value="config.distanceScale"
+              @input="
+                updateConfigField(
+                  'distanceScale',
+                  Number(($event.target as HTMLInputElement).value),
+                )
+              "
+              class="w-16 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-right font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
+            />
+          </div>
+          <input
+            type="range"
+            min="0.01"
+            max="0.2"
+            step="0.005"
+            aria-label="比例尺滑块"
+            :value="Math.min(0.2, config.distanceScale)"
+            @input="
+              updateConfigField(
+                'distanceScale',
+                Number(($event.target as HTMLInputElement).value),
+              )
+            "
+            class="w-full accent-indigo-500"
+          />
         </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <label class="block">
+            <span class="mb-1 block text-[10.5px] text-slate-400">
+              每公里运费 (元)
+            </span>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.5"
+              :value="config.costPerKm"
+              @input="
+                updateConfigField(
+                  'costPerKm',
+                  Number(($event.target as HTMLInputElement).value),
+                )
+              "
+              class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
+            />
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-[10.5px] text-slate-400">
+              固定出车费 (元)
+            </span>
+            <input
+              type="number"
+              min="0"
+              max="5000"
+              step="10"
+              :value="config.fixedCostPerVehicle"
+              @input="
+                updateConfigField(
+                  'fixedCostPerVehicle',
+                  Number(($event.target as HTMLInputElement).value),
+                )
+              "
+              class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
+            />
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- 低频折叠面板 2：随机算例与可复现种子 -->
+    <section class="rounded-xl border border-slate-800 bg-slate-900/80">
+      <button
+        type="button"
+        data-testid="accordion-random-gen"
+        @click="showRandomGenerator = !showRandomGenerator"
+        class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-slate-800/50"
+      >
+        <div class="flex items-center gap-1.5">
+          <ChevronDown v-if="showRandomGenerator" class="h-3.5 w-3.5 text-slate-400" />
+          <ChevronRight v-else class="h-3.5 w-3.5 text-slate-400" />
+          <Shuffle class="h-3.5 w-3.5 text-indigo-400" />
+          <span class="text-[11px] font-semibold text-slate-200">随机路网生成器</span>
+        </div>
+        <span class="font-mono text-[10px] text-slate-400">
+          Seed: {{ randomSeed }}
+        </span>
+      </button>
+
+      <div
+        v-if="showRandomGenerator"
+        class="space-y-2.5 border-t border-slate-800 px-3.5 pt-3 pb-3.5"
+      >
+        <div class="flex items-center gap-2">
+          <div class="flex flex-1 items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-[11px]">
+            <span class="text-slate-400">点数 (15~50)</span>
+            <input
+              v-model.number="randomCount"
+              type="number"
+              min="15"
+              max="50"
+              aria-label="随机客户点数"
+              @blur="clampRandomCount"
+              class="w-12 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-center font-semibold text-slate-100 outline-none focus:border-indigo-500"
+            />
+          </div>
+          <button
+            type="button"
+            @click="handleGenerateRandomClick"
+            class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-indigo-500"
+          >
+            <Shuffle class="h-3.5 w-3.5" />
+            生成
+          </button>
+        </div>
+
+        <div class="flex items-center gap-1.5">
+          <div class="flex flex-1 items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-[11px]">
+            <span class="shrink-0 text-slate-400">种子</span>
+            <input
+              type="text"
+              aria-label="随机种子"
+              placeholder="输入数字或字符"
+              :value="randomSeed"
+              @input="
+                emit(
+                  'update:randomSeed',
+                  ($event.target as HTMLInputElement).value,
+                )
+              "
+              class="w-full min-w-0 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-left font-mono text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-500"
+            />
+          </div>
+          <button
+            type="button"
+            title="生成新种子并刷新路网"
+            @click="handleRollNewSeed"
+            class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-indigo-500/50 hover:bg-slate-700"
+          >
+            <Dices class="h-3.5 w-3.5 text-indigo-400" />
+            换一个
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 低频折叠面板 3：快捷键参考 -->
+    <section class="rounded-xl border border-slate-800 bg-slate-900/80">
+      <button
+        type="button"
+        data-testid="accordion-shortcuts"
+        @click="showShortcutCheat = !showShortcutCheat"
+        class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-slate-800/50"
+      >
+        <div class="flex items-center gap-1.5">
+          <ChevronDown v-if="showShortcutCheat" class="h-3.5 w-3.5 text-slate-400" />
+          <ChevronRight v-else class="h-3.5 w-3.5 text-slate-400" />
+          <Keyboard class="h-3.5 w-3.5 text-sky-400" />
+          <span class="text-[11px] font-semibold text-slate-200">键鼠快捷键速查</span>
+        </div>
+        <span class="text-[10px] text-slate-500">{{ customers.length }} 客户</span>
+      </button>
+
+      <div
+        v-if="showShortcutCheat"
+        class="grid grid-cols-2 gap-x-2 gap-y-1.5 border-t border-slate-800 px-3.5 pt-2.5 pb-3 text-[10.5px] text-slate-400"
+      >
+        <span><strong class="text-slate-200">双击空白</strong>：新增客户</span>
+        <span><strong class="text-slate-200">滚轮</strong>：光标缩放</span>
+        <span><strong class="text-slate-200">中键/空格拖</strong>：平移视角</span>
+        <span><strong class="text-slate-200">Tab</strong>：切换对比视图</span>
+        <span><strong class="text-slate-200">Space</strong>：立即重算</span>
+        <span><strong class="text-slate-200">R</strong>：视角复位 100%</span>
+        <span><strong class="text-slate-200">Del</strong>：删选中节点</span>
+        <span><strong class="text-slate-200">Esc</strong>：退出输入框</span>
+        <span class="col-span-2"><strong class="text-slate-200">Ctrl+Z / Ctrl+Shift+Z</strong>：撤销 / 重做</span>
       </div>
     </section>
   </div>

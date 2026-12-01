@@ -95,6 +95,28 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="workbench-scroll flex-1 space-y-3.5 overflow-y-auto px-6 py-4 text-xs leading-relaxed">
+          <!-- 顶部启发式算法对比与模型边界声明 -->
+          <section
+            data-testid="heuristic-disclaimer-banner"
+            class="rounded-xl border border-amber-500/40 bg-amber-950/30 p-3.5 text-amber-100"
+          >
+            <div class="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+              <AlertTriangle class="h-4 w-4 shrink-0" />
+              启发式算法对比与模型边界声明
+            </div>
+            <p class="mt-1.5 text-[11.5px] leading-relaxed text-amber-100/90">
+              本沙盘展示的「最近邻贪心」与「Clarke-Wright + 2-Opt + 跨路径局部搜索」均为<strong>多项式时间启发式算法对比</strong>，用于教学演示与策略评估，<strong>并非全局最优解（Exact Optimal）的数学证明</strong>。
+            </p>
+            <ul class="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] text-amber-200/85">
+              <li>
+                <strong>估算里程口径：</strong> 估算里程 = 平面欧氏直线距离 × 比例尺 × 路网迂回系数（默认 1.25，可在 1.0–1.6 调节），<strong>不含真实道路拓扑、实时交通拥堵或客户时间窗约束</strong>。
+              </li>
+              <li>
+                <strong>参考基准指标：</strong> 右侧看板同步提供「理论最少车数下界 ⌈总需求 / 单车载重⌉」与「局部搜索较 CW 初始解的里程降幅」，便于客观评估当前启发式解的收敛质量。
+              </li>
+            </ul>
+          </section>
+
           <section class="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
             <h3 class="flex items-center gap-1.5 text-sm font-bold text-slate-100">
               <Compass class="h-4 w-4 shrink-0 text-indigo-400" />
@@ -105,15 +127,15 @@ onBeforeUnmount(() => {
             </p>
             <div class="mt-2.5 grid grid-cols-2 gap-2.5">
               <div class="rounded-lg border border-slate-800 bg-slate-900 px-3 py-2">
-                <div class="text-[11px] font-semibold text-slate-400">欧几里得里程换算</div>
+                <div class="text-[11px] font-semibold text-slate-400">估算路网里程换算</div>
                 <div class="mt-0.5 font-mono text-[11px] font-semibold text-slate-100">
-                  实际里程(km) = √(Δx² + Δy²) × 比例尺
+                  估算里程 = √(Δx² + Δy²) × 比例尺 × 迂回系数
                 </div>
               </div>
               <div class="rounded-lg border border-slate-800 bg-slate-900 px-3 py-2">
                 <div class="text-[11px] font-semibold text-slate-400">单车运输成本模型</div>
                 <div class="mt-0.5 font-mono text-[11px] font-semibold text-slate-100">
-                  总成本 = 固定出车费 + 里程(km) × 每公里运费
+                  总成本 = 固定出车费 + 估算里程(km) × 每公里运费
                 </div>
               </div>
             </div>

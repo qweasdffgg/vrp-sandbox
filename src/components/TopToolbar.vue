@@ -6,6 +6,8 @@ import {
   Cpu,
   FileJson,
   FileSpreadsheet,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   Pause,
@@ -49,6 +51,7 @@ const props = defineProps<{
   undoCount: number;
   canRedo: boolean;
   redoCount: number;
+  leftPanelOpen: boolean;
   rightPanelCollapsed: boolean;
   nodes: readonly VrpNode[];
   config: VehicleConfig;
@@ -77,6 +80,7 @@ const emit = defineEmits<{
   (e: 'io-notice', notice: { type: 'success' | 'error'; text: string }): void;
   (e: 'open-algorithm-modal'): void;
   (e: 'open-onboarding'): void;
+  (e: 'toggle-left-panel'): void;
   (e: 'toggle-right-panel'): void;
 }>();
 
@@ -84,7 +88,7 @@ const fileInputRef = ref<HTMLInputElement | null>(null);
 
 const viewModeOptions: readonly { id: CanvasViewMode; label: string }[] = [
   { id: 'split', label: '分屏' },
-  { id: 'compare', label: '叠加' },
+  { id: 'compare', label: '叠层' },
   { id: 'optimized', label: '优化' },
   { id: 'baseline', label: '基准' },
 ];
@@ -148,10 +152,21 @@ function handleJsonFileSelected(event: Event) {
 
 <template>
   <header
-    class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-2.5 text-xs text-slate-200 select-none"
+    class="workbench-scroll flex h-12 shrink-0 items-center justify-between gap-1.5 overflow-x-auto overflow-y-hidden border-b border-slate-800 bg-slate-900/95 px-2.5 text-xs text-slate-200 select-none"
   >
-    <!-- 左侧：品牌标识 + 预设切换 + 优化深度 + 视图模式 -->
+    <!-- 左侧：参数栏开关 + 品牌 + 预设切换 + 优化深度 + 视图模式 -->
     <div class="flex shrink-0 items-center gap-1.5">
+      <button
+        type="button"
+        data-testid="toggle-left-panel"
+        :title="leftPanelOpen ? '收起左侧参数面板' : '展开左侧参数面板'"
+        @click="emit('toggle-left-panel')"
+        class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-700 bg-slate-800/80 text-indigo-300 transition hover:border-slate-600 hover:bg-slate-700 hover:text-white"
+      >
+        <PanelLeftClose v-if="leftPanelOpen" class="h-3.5 w-3.5" />
+        <PanelLeftOpen v-else class="h-3.5 w-3.5" />
+      </button>
+
       <div class="flex shrink-0 items-center gap-1.5">
         <div
           class="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs"
@@ -173,7 +188,7 @@ function handleJsonFileSelected(event: Event) {
           @change="
             emit('select-scenario', ($event.target as HTMLSelectElement).value)
           "
-          class="h-7 w-36 rounded-md border border-slate-700 bg-slate-950 px-1.5 text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-500"
+          class="h-7 w-32 rounded-md border border-slate-700 bg-slate-950 px-1.5 text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-500"
         >
           <option
             v-for="preset in presets"
@@ -183,13 +198,13 @@ function handleJsonFileSelected(event: Event) {
             {{ preset.name }}
           </option>
           <option v-if="activeScenarioId === 'custom'" value="custom">
-            自定义 / 导入 ({{ customerCount }}点)
+            自定义 ({{ customerCount }}点)
           </option>
           <option
             v-if="activeScenarioId.startsWith('random_')"
             :value="activeScenarioId"
           >
-            随机路网 ({{ customerCount }}点)
+            随机 ({{ customerCount }}点)
           </option>
         </select>
         <button
@@ -204,7 +219,7 @@ function handleJsonFileSelected(event: Event) {
 
       <!-- 算法优化深度切换 -->
       <div
-        class="flex shrink-0 items-center rounded-md border border-slate-800 bg-slate-950 p-0.5 text-[10.5px]"
+        class="flex shrink-0 items-center rounded-md border border-slate-800 bg-slate-950 p-0.5 text-[10px]"
         title="切换优化引擎算法等级"
       >
         <button
@@ -225,10 +240,10 @@ function handleJsonFileSelected(event: Event) {
         </button>
       </div>
 
-      <!-- 视图模式（含左右分屏对比） -->
+      <!-- 视图模式（含左右分屏与叠层/单图切换，快捷键 Tab） -->
       <div
-        class="flex shrink-0 items-center rounded-md border border-slate-800 bg-slate-950 p-0.5 text-[10.5px]"
-        title="切换画布视图模式"
+        class="flex shrink-0 items-center rounded-md border border-slate-800 bg-slate-950 p-0.5 text-[10px]"
+        title="切换对比视图模式（快捷键 Tab）"
       >
         <button
           v-for="mode in viewModeOptions"
@@ -249,7 +264,7 @@ function handleJsonFileSelected(event: Event) {
     </div>
 
     <!-- 中间：运行控制 + 巡航 + 撤销重做 -->
-    <div class="flex shrink-0 items-center gap-1.5">
+    <div class="flex shrink-0 items-center gap-1">
       <button
         type="button"
         data-testid="toolbar-run-solve"
@@ -263,16 +278,16 @@ function handleJsonFileSelected(event: Event) {
 
       <span
         data-testid="worker-status-badge"
-        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-800 bg-slate-950 px-1.5 text-[10.5px] font-medium whitespace-nowrap tabular-nums text-slate-300"
+        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-800 bg-slate-950 px-1.5 text-[10px] font-medium whitespace-nowrap tabular-nums text-slate-300"
       >
         <Cpu
           :class="[
-            'h-3.5 w-3.5',
+            'h-3 w-3',
             isComputing ? 'animate-spin text-indigo-400' : 'text-emerald-400',
           ]"
         />
         <span>
-          {{ isComputing ? '计算中' : `${workerComputeTimeMs.toFixed(1)} ms` }}
+          {{ isComputing ? '计算中' : `${workerComputeTimeMs.toFixed(1)}ms` }}
         </span>
       </span>
 
@@ -283,7 +298,7 @@ function handleJsonFileSelected(event: Event) {
           :title="animating ? '暂停巡航' : '播放货车巡航'"
           @click="emit('update:animating', !animating)"
           :class="[
-            'inline-flex h-6 items-center gap-1 rounded px-1.5 text-[10.5px] font-semibold whitespace-nowrap transition',
+            'inline-flex h-6 items-center gap-1 rounded px-1.5 text-[10px] font-semibold whitespace-nowrap transition',
             !canAnimate
               ? 'cursor-not-allowed text-slate-600'
               : animating
@@ -305,7 +320,7 @@ function handleJsonFileSelected(event: Event) {
               Number(($event.target as HTMLSelectElement).value),
             )
           "
-          class="h-6 rounded bg-slate-900 px-1 text-[10.5px] font-semibold text-slate-300 outline-none"
+          class="h-6 rounded bg-slate-900 px-0.5 text-[10px] font-semibold text-slate-300 outline-none"
         >
           <option :value="0.5">0.5x</option>
           <option :value="1">1x</option>
@@ -317,13 +332,11 @@ function handleJsonFileSelected(event: Event) {
           type="button"
           title="重置巡航进度"
           @click="emit('reset-animation')"
-          class="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+          class="inline-flex h-6 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
         >
           <RotateCcw class="h-3 w-3" />
         </button>
       </div>
-
-      <div class="h-5 w-px bg-slate-800" />
 
       <button
         type="button"
@@ -332,7 +345,7 @@ function handleJsonFileSelected(event: Event) {
         title="撤销上一步操作 (Ctrl+Z)"
         @click="emit('undo')"
         :class="[
-          'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition',
+          'inline-flex h-7 items-center gap-0.5 rounded-md border px-1.5 text-[10.5px] font-semibold transition',
           canUndo
             ? 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-indigo-500/50 hover:text-white'
             : 'cursor-not-allowed border-slate-800 bg-slate-950/50 text-slate-600',
@@ -349,7 +362,7 @@ function handleJsonFileSelected(event: Event) {
         title="重做下一步操作 (Ctrl+Shift+Z)"
         @click="emit('redo')"
         :class="[
-          'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition',
+          'inline-flex h-7 items-center gap-0.5 rounded-md border px-1.5 text-[10.5px] font-semibold transition',
           canRedo
             ? 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-indigo-500/50 hover:text-white'
             : 'cursor-not-allowed border-slate-800 bg-slate-950/50 text-slate-600',
@@ -360,7 +373,7 @@ function handleJsonFileSelected(event: Event) {
       </button>
     </div>
 
-    <!-- 右侧：数据导入导出 + 文档 + 折叠诊断栏 -->
+    <!-- 右侧：数据导入导出 + 算法文档 + 使用说明 + 折叠右侧栏 -->
     <div class="flex shrink-0 items-center gap-1">
       <input
         ref="fileInputRef"
@@ -374,9 +387,9 @@ function handleJsonFileSelected(event: Event) {
       <button
         type="button"
         data-testid="export-csv-btn"
-        title="导出当前方案派车调度单 CSV（含 UTF-8 BOM）"
+        title="导出当前方案派车调度单 CSV（含 UTF-8 BOM 与口径说明）"
         @click="handleExportCsv"
-        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 text-[11px] font-semibold whitespace-nowrap text-slate-200 transition hover:border-indigo-500/50 hover:bg-slate-700"
+        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-1.5 text-[10.5px] font-semibold whitespace-nowrap text-slate-200 transition hover:border-indigo-500/50 hover:bg-slate-700"
       >
         <FileSpreadsheet class="h-3.5 w-3.5 text-emerald-400" />
         <span>CSV</span>
@@ -387,7 +400,7 @@ function handleJsonFileSelected(event: Event) {
         data-testid="export-json-btn"
         title="导出路网与参数 JSON 算例"
         @click="handleExportJson"
-        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 text-[11px] font-medium whitespace-nowrap text-slate-300 transition hover:border-slate-600 hover:bg-slate-700"
+        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-1.5 text-[10.5px] font-medium whitespace-nowrap text-slate-300 transition hover:border-slate-600 hover:bg-slate-700"
       >
         <FileJson class="h-3.5 w-3.5 text-indigo-400" />
         <span>JSON</span>
@@ -398,7 +411,7 @@ function handleJsonFileSelected(event: Event) {
         data-testid="import-json-btn"
         title="导入 JSON 算例文件"
         @click="triggerImportJson"
-        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 text-[11px] font-medium whitespace-nowrap text-slate-300 transition hover:border-slate-600 hover:bg-slate-700"
+        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-1.5 text-[10.5px] font-medium whitespace-nowrap text-slate-300 transition hover:border-slate-600 hover:bg-slate-700"
       >
         <Upload class="h-3.5 w-3.5 text-slate-300" />
         <span>导入</span>
@@ -408,9 +421,10 @@ function handleJsonFileSelected(event: Event) {
 
       <button
         type="button"
-        title="查看算法原理与约束模型"
+        data-testid="open-algorithm-docs"
+        title="查看启发式算法原理与模型边界"
         @click="emit('open-algorithm-modal')"
-        class="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 text-[11px] font-semibold whitespace-nowrap text-indigo-200 transition hover:bg-indigo-500/25"
+        class="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-1.5 text-[10.5px] font-semibold whitespace-nowrap text-indigo-200 transition hover:bg-indigo-500/25"
       >
         <BookOpen class="h-3.5 w-3.5" />
         <span>文档</span>
@@ -418,11 +432,13 @@ function handleJsonFileSelected(event: Event) {
 
       <button
         type="button"
-        title="操作指引"
+        data-testid="open-usage-guide"
+        title="查看交互与快捷键使用说明"
         @click="emit('open-onboarding')"
-        class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800/80 text-slate-300 transition hover:bg-slate-700 hover:text-white"
+        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-1.5 text-[10.5px] font-semibold whitespace-nowrap text-slate-200 transition hover:bg-slate-700 hover:text-white"
       >
-        <Compass class="h-3.5 w-3.5 text-indigo-400" />
+        <Compass class="h-3.5 w-3.5 text-sky-400" />
+        <span>使用说明</span>
       </button>
 
       <button
@@ -430,10 +446,10 @@ function handleJsonFileSelected(event: Event) {
         data-testid="toggle-right-panel"
         :title="rightPanelCollapsed ? '展开 KPI 与诊断面板' : '折叠 KPI 与诊断面板'"
         @click="emit('toggle-right-panel')"
-        class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-700"
+        class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800/80 text-indigo-300 transition hover:border-slate-600 hover:bg-slate-700 hover:text-white"
       >
-        <PanelRightOpen v-if="rightPanelCollapsed" class="h-3.5 w-3.5 text-indigo-400" />
-        <PanelRightClose v-else class="h-3.5 w-3.5 text-indigo-400" />
+        <PanelRightOpen v-if="rightPanelCollapsed" class="h-3.5 w-3.5" />
+        <PanelRightClose v-else class="h-3.5 w-3.5" />
       </button>
     </div>
   </header>

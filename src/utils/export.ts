@@ -1,3 +1,7 @@
+import {
+  DEFAULT_DETOUR_FACTOR,
+  resolveDetourFactor,
+} from '../algorithms/distance';
 import type { VehicleConfig, VrpNode, VrpSolution } from '../types/vrp';
 
 export type CanvasViewMode = 'split' | 'optimized' | 'baseline' | 'compare';
@@ -55,18 +59,28 @@ export function exportDispatchCsv(
     );
   }
 
+  const detourFactor = resolveDetourFactor(
+    config.detourFactor,
+    DEFAULT_DETOUR_FACTOR,
+  );
   lines.push('');
-  lines.push('方案汇总,启用车辆数,总配送里程(km),总配送成本(元),平均满载率(%),求解耗时(ms),未分配客户ID');
+  lines.push(
+    '方案汇总,启用车辆数,估算总里程(km),路网迂回系数,总配送成本(元),平均满载率(%),求解耗时(ms),未分配客户ID',
+  );
   lines.push(
     [
       escapeCsvCell(algoLabel),
       solution.metrics.vehiclesUsed,
       solution.metrics.totalDistance.toFixed(2),
+      detourFactor.toFixed(2),
       solution.metrics.totalCost.toFixed(2),
       (solution.metrics.avgLoadRate * 100).toFixed(1),
       solution.metrics.computeTimeMs.toFixed(2),
       escapeCsvCell(solution.unassignedNodeIds.join('; ') || '无'),
     ].join(','),
+  );
+  lines.push(
+    `口径说明,${escapeCsvCell(`估算里程 = 平面直线距离 × 比例尺 (${config.distanceScale}) × 路网迂回系数 (${detourFactor.toFixed(2)})，不含真实路网/交通/时间窗约束；当前为启发式算法对比参考，非全局最优证明。`)}`,
   );
 
   return `${UTF8_BOM}${lines.join('\n')}`;
@@ -204,6 +218,12 @@ export function parseScenarioJson(rawText: string): {
       }
       if (Number.isFinite(Number(c.distanceScale)) && Number(c.distanceScale) > 0) {
         nextConfig.distanceScale = Number(c.distanceScale);
+      }
+      if (c.detourFactor !== undefined && Number.isFinite(Number(c.detourFactor))) {
+        nextConfig.detourFactor = resolveDetourFactor(
+          Number(c.detourFactor),
+          DEFAULT_DETOUR_FACTOR,
+        );
       }
       if (Number.isFinite(Number(c.costPerKm)) && Number(c.costPerKm) >= 0) {
         nextConfig.costPerKm = Number(c.costPerKm);

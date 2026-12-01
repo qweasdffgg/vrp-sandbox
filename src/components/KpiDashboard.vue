@@ -15,11 +15,17 @@ import {
   CircleDollarSign,
   Crosshair,
   Gauge,
+  Info,
   Route,
   TrendingDown,
   Truck,
 } from 'lucide-vue-next';
-import { evaluateSolutionComparison } from '../algorithms/distance';
+import {
+  DEFAULT_DETOUR_FACTOR,
+  computeMinVehiclesLowerBound,
+  evaluateSolutionComparison,
+  resolveDetourFactor,
+} from '../algorithms/distance';
 import type { VehicleConfig, VrpNode, VrpSolution } from '../types/vrp';
 import type { CanvasViewMode } from '../utils/export';
 import RouteTable from './RouteTable.vue';
@@ -98,6 +104,25 @@ const comparison = computed(() =>
 
 const loadRateDiffPct = computed(() => comparison.value.loadRateDiff * 100);
 
+const detourFactor = computed(() =>
+  resolveDetourFactor(props.config.detourFactor, DEFAULT_DETOUR_FACTOR),
+);
+
+const minVehiclesLowerBound = computed(() =>
+  computeMinVehiclesLowerBound(props.nodes, props.config.maxCapacity),
+);
+
+const localSearchStats = computed(
+  () => props.optimizedSolution.localSearchStats ?? null,
+);
+
+const reachedVehicleLowerBound = computed(
+  () =>
+    props.optimizedSolution.unservedClients.length === 0 &&
+    minVehiclesLowerBound.value > 0 &&
+    props.optimizedSolution.metrics.vehiclesUsed === minVehiclesLowerBound.value,
+);
+
 const inspectedSolution = computed(() =>
   inspectedScheme.value === 'baseline'
     ? props.baselineSolution
@@ -132,6 +157,13 @@ const activeHoveredIndexForInspected = computed(() =>
     : null,
 );
 
+const compactOptAxisLabel = computed(() => {
+  const level = props.optimizedSolution.optimizationLevel;
+  if (level === 'cw_only') return '优化(CW)';
+  if (level === 'cw_2opt') return '优化(2-Opt)';
+  return '优化(跨路径)';
+});
+
 function renderCompareChart() {
   if (!compareChart) return;
   const nn = props.baselineSolution.metrics;
@@ -161,7 +193,7 @@ function renderCompareChart() {
     },
     xAxis: {
       type: 'category',
-      data: ['基准(最近邻)', `优化(${props.optimizationShortLabel})`],
+      data: ['基准(最近邻)', compactOptAxisLabel.value],
       axisLabel: {
         interval: 0,
         fontSize: 10,
@@ -577,11 +609,11 @@ watch(
           </span>
           <span class="text-[10.5px] text-slate-400">km</span>
         </div>
-        <div class="mt-1 flex items-center gap-1 text-[10px]">
+        <div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
           <template v-if="comparison.comparable && comparison.distanceSaved !== null && comparison.distanceSavedPercent !== null">
             <span
               :class="[
-                'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-semibold',
+                'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-semibold whitespace-nowrap',
                 comparison.distanceSaved >= 0
                   ? 'bg-emerald-500/15 text-emerald-300'
                   : 'bg-amber-500/15 text-amber-300',
@@ -595,10 +627,10 @@ watch(
               }}
             </span>
           </template>
-          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 text-slate-400">
+          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 whitespace-nowrap text-slate-400">
             暂不可比
           </span>
-          <span class="truncate text-slate-500">
+          <span class="whitespace-nowrap tabular-nums text-slate-500">
             基线 {{ baselineSolution.metrics.totalDistance.toFixed(1) }}
           </span>
         </div>
@@ -616,11 +648,11 @@ watch(
             {{ optimizedSolution.metrics.totalCost.toFixed(1) }}
           </span>
         </div>
-        <div class="mt-1 flex items-center gap-1 text-[10px]">
+        <div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
           <template v-if="comparison.comparable && comparison.costSaved !== null && comparison.costSavedPercent !== null">
             <span
               :class="[
-                'rounded-full px-1.5 py-0.5 font-semibold',
+                'rounded-full px-1.5 py-0.5 font-semibold whitespace-nowrap',
                 comparison.costSaved >= 0
                   ? 'bg-emerald-500/15 text-emerald-300'
                   : 'bg-amber-500/15 text-amber-300',
@@ -633,10 +665,10 @@ watch(
               }}
             </span>
           </template>
-          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 text-slate-400">
+          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 whitespace-nowrap text-slate-400">
             暂不可比
           </span>
-          <span class="truncate text-slate-500">
+          <span class="whitespace-nowrap tabular-nums text-slate-500">
             基线 ¥{{ baselineSolution.metrics.totalCost.toFixed(0) }}
           </span>
         </div>
@@ -718,6 +750,80 @@ watch(
         </div>
       </div>
     </div>
+
+    <!-- 3.5 启发式下界、局部搜索降幅与估算口径透明化说明 -->
+    <section
+      data-testid="heuristic-diagnostics-card"
+      class="space-y-2 rounded-xl border border-slate-800 bg-slate-900/90 p-2.5 text-[10.5px]"
+    >
+      <div class="grid grid-cols-2 gap-2">
+        <div class="rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5">
+          <div class="text-[10px] text-slate-400">理论最少车数下界</div>
+          <div class="mt-0.5 flex items-center justify-between gap-1">
+            <span class="font-bold tabular-nums text-slate-100">
+              {{ minVehiclesLowerBound }} 辆
+            </span>
+            <span
+              v-if="reachedVehicleLowerBound"
+              class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300"
+            >
+              已达下界
+            </span>
+            <span
+              v-else-if="minVehiclesLowerBound > 0"
+              class="text-[9.5px] tabular-nums text-slate-500"
+            >
+              ⌈Σq/Q⌉
+            </span>
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5">
+          <div class="text-[10px] text-slate-400">局部搜索较初始解</div>
+          <div class="mt-0.5 font-bold tabular-nums">
+            <template v-if="optimizedSolution.optimizationLevel === 'cw_only'">
+              <span class="text-[10px] font-medium text-slate-400">仅 CW 初始解</span>
+            </template>
+            <template
+              v-else-if="
+                localSearchStats &&
+                localSearchStats.finalServedCount > localSearchStats.initialServedCount
+              "
+            >
+              <span class="text-emerald-300">
+                增覆盖 +{{ localSearchStats.finalServedCount - localSearchStats.initialServedCount }} 点
+              </span>
+            </template>
+            <template v-else-if="localSearchStats">
+              <span
+                :class="
+                  localSearchStats.distanceSaved > 1e-4
+                    ? 'text-emerald-300'
+                    : 'text-slate-300'
+                "
+              >
+                -{{ localSearchStats.distanceSavedPercent.toFixed(2) }}%
+              </span>
+              <span class="ml-1 text-[9.5px] font-normal text-slate-400">
+                (-{{ localSearchStats.distanceSaved.toFixed(1) }}km)
+              </span>
+            </template>
+            <template v-else>
+              <span class="text-slate-400">—</span>
+            </template>
+          </div>
+        </div>
+      </div>
+
+      <div
+        class="flex items-start gap-1.5 rounded-lg border border-slate-800/80 bg-slate-950/60 px-2 py-1.5 text-[10px] leading-snug text-slate-400"
+      >
+        <Info class="mt-0.5 h-3 w-3 shrink-0 text-sky-400" />
+        <span>
+          估算里程 = 平面直线距离 × 迂回系数 (<strong class="text-slate-200">{{ detourFactor.toFixed(2) }}</strong>)，不含真实路网/交通/时间窗约束；当前为启发式对比而非全局最优证明。
+        </span>
+      </div>
+    </section>
 
     <!-- 4. ECharts 图表 (a) -->
     <div class="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">

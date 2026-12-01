@@ -2,16 +2,20 @@
 import { computed } from 'vue';
 import {
   AlertTriangle,
+  Columns2,
+  Layers,
   RotateCcw,
   Sparkles,
 } from 'lucide-vue-next';
 import { evaluateSolutionComparison } from '../algorithms/distance';
 import type { VrpSolution } from '../types/vrp';
+import type { CanvasViewMode } from '../utils/export';
 
 const props = defineProps<{
   baselineSolution: VrpSolution;
   optimizedSolution: VrpSolution;
   unassignedCount: number;
+  viewMode: CanvasViewMode;
   zoomPercent: number;
   isDefaultCamera: boolean;
   ioNotice?: { type: 'success' | 'error'; text: string } | null;
@@ -20,11 +24,20 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'reset-camera'): void;
   (e: 'dismiss-notice'): void;
+  (e: 'cycle-view-mode'): void;
+  (e: 'update:viewMode', mode: CanvasViewMode): void;
 }>();
 
 const comparison = computed(() =>
   evaluateSolutionComparison(props.baselineSolution, props.optimizedSolution),
 );
+
+const viewModeLabel = computed(() => {
+  if (props.viewMode === 'split') return '左右分屏';
+  if (props.viewMode === 'compare') return '叠层对比';
+  if (props.viewMode === 'optimized') return '单图·优化';
+  return '单图·基准';
+});
 </script>
 
 <template>
@@ -129,17 +142,30 @@ const comparison = computed(() =>
 
       <button
         type="button"
+        data-testid="banner-cycle-view"
+        title="按 Tab 快速切换：左右分屏 ↔ 叠层对比 ↔ 单图优化 ↔ 单图基准"
+        @click="emit('cycle-view-mode')"
+        class="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 text-[10.5px] font-semibold whitespace-nowrap text-slate-200 transition hover:border-emerald-500/50 hover:bg-slate-700"
+      >
+        <Columns2 v-if="viewMode === 'split'" class="h-3 w-3 text-emerald-400" />
+        <Layers v-else class="h-3 w-3 text-emerald-400" />
+        <span>{{ viewModeLabel }}</span>
+        <kbd class="rounded bg-slate-950 px-1 py-0.5 font-mono text-[9px] text-slate-400">Tab</kbd>
+      </button>
+
+      <button
+        type="button"
         title="视角复位 (R)"
         @click="emit('reset-camera')"
         :class="[
-          'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-semibold transition',
+          'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-semibold whitespace-nowrap transition',
           isDefaultCamera
             ? 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
             : 'border-indigo-500/40 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25',
         ]"
       >
         <RotateCcw class="h-3 w-3" />
-        <span class="tabular-nums">复位视角 ({{ zoomPercent }}%)</span>
+        <span class="tabular-nums">{{ zoomPercent }}%</span>
       </button>
     </div>
   </div>

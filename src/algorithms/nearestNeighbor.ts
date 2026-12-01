@@ -7,6 +7,7 @@ import type {
 import {
   buildDistanceMatrix,
   buildVrpSolution,
+  resolveDetourFactor,
   toUnservedClient,
 } from './distance';
 
@@ -67,7 +68,8 @@ export function solveNearestNeighbor(
     }
   }
 
-  const matrix = buildDistanceMatrix(nodes, config.distanceScale);
+  const detourFactor = resolveDetourFactor(config.detourFactor, 1);
+  const matrix = buildDistanceMatrix(nodes, config.distanceScale, detourFactor);
   const unvisited = new Set<string>(feasibleCustomers.map((c) => c.id));
   const customerRoutes: string[][] = [];
   const maxVehicles = Math.floor(config.maxVehicles);

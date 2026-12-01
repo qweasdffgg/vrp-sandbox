@@ -8,6 +8,7 @@ import type {
 import {
   buildDistanceMatrix,
   buildVrpSolution,
+  resolveDetourFactor,
   toUnservedClient,
   type DistanceMatrix,
 } from './distance';
@@ -193,8 +194,11 @@ export function interRouteRelocatePass(
   if (routes.length < 2) return false;
 
   const loads = routes.map((r) => getRouteLoad(r, nodeMap));
+  const detourFactor = resolveDetourFactor(config.detourFactor, 1);
   const kmCostFactor =
-    Math.max(0, config.distanceScale) * Math.max(0, config.costPerKm);
+    Math.max(0, config.distanceScale) *
+    detourFactor *
+    Math.max(0, config.costPerKm);
   const fixedCost = Math.max(0, config.fixedCostPerVehicle);
 
   let bestMove: {
@@ -470,7 +474,8 @@ export function solveClarkeWright2Opt(
     return overloadOnly;
   }
 
-  const matrix = buildDistanceMatrix(nodes, config.distanceScale);
+  const detourFactor = resolveDetourFactor(config.detourFactor, 1);
+  const matrix = buildDistanceMatrix(nodes, config.distanceScale, detourFactor);
   const maxVehicles = Math.floor(config.maxVehicles);
 
   // 初始化：每个可行客户独立成一条往返路径 [c.id]
@@ -569,13 +574,10 @@ export function solveClarkeWright2Opt(
     activeRoutes = routes.filter((r) => r.length > 0);
   }
 
-  let optimizedRoutes = useTwoOpt
-    ? activeRoutes.map((route) => twoOptRoute(route, depot.id, matrix))
-    : activeRoutes.map((route) => [...route]);
-
   const tryInsertCustomers = (
     targetRoutes: string[][],
     candidateIds: string[],
+    applyTwoOpt: boolean,
   ): string[] => {
     const remaining: string[] = [];
     for (const custId of candidateIds) {
@@ -606,7 +608,7 @@ export function solveClarkeWright2Opt(
 
       if (bestRouteIdx !== -1) {
         targetRoutes[bestRouteIdx].splice(bestInsertPos, 0, custId);
-        if (useTwoOpt) {
+        if (applyTwoOpt) {
           targetRoutes[bestRouteIdx] = twoOptRoute(
             targetRoutes[bestRouteIdx],
             depot.id,
@@ -620,10 +622,11 @@ export function solveClarkeWright2Opt(
     return remaining;
   };
 
-  // 若仍超过可用车辆上限 maxVehicles：保留主路径并将富余客户尝试插回剩余运力中
+  // 先基于 CW 初始合并路径进行 maxVehicles 约束截断与插空，获得局部搜索前的初始构造解
+  let initialRoutes = activeRoutes.map((route) => [...route]);
   let overflowUnassignedIds: string[] = [];
-  if (optimizedRoutes.length > maxVehicles) {
-    optimizedRoutes.sort((a, b) => {
+  if (initialRoutes.length > maxVehicles) {
+    initialRoutes.sort((a, b) => {
       const loadDiff = getRouteLoad(b, nodeMap) - getRouteLoad(a, nodeMap);
       if (Math.abs(loadDiff) > 1e-9) return loadDiff;
       return (
@@ -632,13 +635,29 @@ export function solveClarkeWright2Opt(
       );
     });
 
-    const keptRoutes = optimizedRoutes.slice(0, maxVehicles);
-    const surplusCustomers = optimizedRoutes.slice(maxVehicles).flat();
-    overflowUnassignedIds = tryInsertCustomers(keptRoutes, surplusCustomers);
-    optimizedRoutes = keptRoutes;
+    const keptRoutes = initialRoutes.slice(0, maxVehicles);
+    const surplusCustomers = initialRoutes.slice(maxVehicles).flat();
+    overflowUnassignedIds = tryInsertCustomers(keptRoutes, surplusCustomers, false);
+    initialRoutes = keptRoutes;
   }
 
-  // 跨路径 1-0 Relocate + 1-1 Swap 局部搜索（cw_2opt_ls 级别）
+  const kmPerRawUnit = Math.max(0, config.distanceScale) * detourFactor;
+  const initialDistance = Number(
+    initialRoutes
+      .reduce(
+        (sum, r) => sum + getRouteRawDistance(r, depot.id, matrix) * kmPerRawUnit,
+        0,
+      )
+      .toFixed(4),
+  );
+  const initialServedCount = initialRoutes.reduce((sum, r) => sum + r.length, 0);
+
+  // 局部搜索阶段 1：单路径 2-Opt
+  let optimizedRoutes = useTwoOpt
+    ? initialRoutes.map((route) => twoOptRoute(route, depot.id, matrix))
+    : initialRoutes.map((route) => [...route]);
+
+  // 局部搜索阶段 2：跨路径 1-0 Relocate + 1-1 Swap（cw_2opt_ls 级别）
   if (useCrossRoute && optimizedRoutes.length >= 2) {
     optimizedRoutes = improveRoutesInterRoute(
       optimizedRoutes,
@@ -651,6 +670,7 @@ export function solveClarkeWright2Opt(
       overflowUnassignedIds = tryInsertCustomers(
         optimizedRoutes,
         overflowUnassignedIds,
+        useTwoOpt,
       );
     }
   }
@@ -675,6 +695,25 @@ export function solveClarkeWright2Opt(
     performance.now() - startTime,
     matrix,
   );
+  const finalDistance = solution.metrics.totalDistance;
+  const finalServedCount = solution.servedCount;
+  const sameCoverageAsInitial = finalServedCount === initialServedCount;
+  const distanceSaved = sameCoverageAsInitial
+    ? Number((initialDistance - finalDistance).toFixed(4))
+    : 0;
+  const distanceSavedPercent =
+    sameCoverageAsInitial && initialDistance > 1e-9
+      ? Number(((distanceSaved / initialDistance) * 100).toFixed(2))
+      : 0;
+
   solution.optimizationLevel = level;
+  solution.localSearchStats = {
+    initialDistance,
+    finalDistance,
+    distanceSaved,
+    distanceSavedPercent,
+    initialServedCount,
+    finalServedCount,
+  };
   return solution;
 }
