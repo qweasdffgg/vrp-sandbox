@@ -28,13 +28,19 @@ defineProps<{
       </p>
 
       <div
-        class="mt-6 rounded-xl border border-slate-800 bg-slate-950/80 px-4 py-3 text-xs tabular-nums text-slate-300"
+        class="mt-6 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-xl border border-slate-800 bg-slate-950/80 px-4 py-3 text-xs tabular-nums text-slate-300"
       >
-        当前视口宽度：<span class="font-bold text-amber-400">{{ viewportWidth }}px</span>
-        <span class="mx-2 text-slate-600">|</span>
-        最低支持：<span class="font-semibold text-slate-200">1024px</span>
-        <span class="mx-2 text-slate-600">|</span>
-        推荐：<span class="font-semibold text-emerald-400">≥ 1280px</span>
+        <span class="whitespace-nowrap">
+          当前视口宽度：<span class="font-bold text-amber-400">{{ viewportWidth }}px</span>
+        </span>
+        <span class="text-slate-600">|</span>
+        <span class="whitespace-nowrap">
+          最低支持：<span class="font-semibold text-slate-200">1024px</span>
+        </span>
+        <span class="text-slate-600">|</span>
+        <span data-testid="guard-recommended-badge" class="whitespace-nowrap">
+          推荐：<span class="font-semibold text-emerald-400">≥ 1280px</span>
+        </span>
       </div>
     </div>
   </div>

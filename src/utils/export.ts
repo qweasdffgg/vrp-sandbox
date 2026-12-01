@@ -35,7 +35,7 @@ export function exportDispatchCsv(
       : '基准方案 (最近邻)';
 
   const lines: string[] = [
-    '车次编号,路径节点ID序列,途经站点序列,服务客户数,装载量,单车限重,满载率(%),行驶里程(km),车次成本(元)',
+    '车次编号,路径节点ID序列,途经站点序列,服务客户数,装载量(t),单车限重(t),满载率(%),行驶里程(km),车次成本(元)',
   ];
 
   for (const route of solution.routes) {

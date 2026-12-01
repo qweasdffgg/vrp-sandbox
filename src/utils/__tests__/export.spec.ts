@@ -14,7 +14,7 @@ describe('Dispatch CSV & Scenario JSON Export/Import', () => {
     const csv = exportDispatchCsv(solution, scenario3.nodes, scenario3.config);
 
     expect(csv.startsWith('\uFEFF')).toBe(true);
-    expect(csv).toContain('车次编号,路径节点ID序列,途经站点序列');
+    expect(csv).toContain('车次编号,路径节点ID序列,途经站点序列,服务客户数,装载量(t),单车限重(t)');
     expect(csv).toContain('车次 #1');
     expect(csv).toContain('方案汇总');
     expect(csv).toContain('路网迂回系数');

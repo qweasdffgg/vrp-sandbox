@@ -28,6 +28,11 @@ import {
 } from '../algorithms/distance';
 import type { VehicleConfig, VrpNode, VrpSolution } from '../types/vrp';
 import type { CanvasViewMode } from '../utils/export';
+import {
+  formatLocalSearchSummary,
+  formatSignedDelta,
+  normalizeZero,
+} from '../utils/format';
 import RouteTable from './RouteTable.vue';
 
 echarts.use([
@@ -102,7 +107,9 @@ const comparison = computed(() =>
   evaluateSolutionComparison(props.baselineSolution, props.optimizedSolution),
 );
 
-const loadRateDiffPct = computed(() => comparison.value.loadRateDiff * 100);
+const loadRateDiffPct = computed(() =>
+  normalizeZero(comparison.value.loadRateDiff * 100),
+);
 
 const detourFactor = computed(() =>
   resolveDetourFactor(props.config.detourFactor, DEFAULT_DETOUR_FACTOR),
@@ -114,6 +121,12 @@ const minVehiclesLowerBound = computed(() =>
 
 const localSearchStats = computed(
   () => props.optimizedSolution.localSearchStats ?? null,
+);
+
+const localSearchSummary = computed(() =>
+  localSearchStats.value
+    ? formatLocalSearchSummary(localSearchStats.value)
+    : null,
 );
 
 const reachedVehicleLowerBound = computed(
@@ -164,6 +177,13 @@ const compactOptAxisLabel = computed(() => {
   return '优化(跨路径)';
 });
 
+const compactOptTag = computed(() => {
+  const level = props.optimizedSolution.optimizationLevel;
+  if (level === 'cw_only') return '优化 · 仅CW';
+  if (level === 'cw_2opt') return '优化 · 2-Opt';
+  return '优化 · 跨路径';
+});
+
 function renderCompareChart() {
   if (!compareChart) return;
   const nn = props.baselineSolution.metrics;
@@ -181,14 +201,14 @@ function renderCompareChart() {
     },
     legend: {
       top: 0,
-      textStyle: { fontSize: 10.5, color: '#94a3b8' },
+      textStyle: { fontSize: 10.5, color: '#cbd5e1' },
       itemWidth: 10,
       itemHeight: 7,
     },
     grid: {
-      left: 42,
-      right: 48,
-      top: 32,
+      left: 40,
+      right: 44,
+      top: 38,
       bottom: 24,
     },
     xAxis: {
@@ -205,18 +225,14 @@ function renderCompareChart() {
     yAxis: [
       {
         type: 'value',
-        name: 'km',
         splitNumber: 4,
-        nameTextStyle: { fontSize: 10, color: '#64748b' },
-        axisLabel: { fontSize: 10, color: '#94a3b8' },
+        axisLabel: { fontSize: 10, color: '#cbd5e1' },
         splitLine: { lineStyle: { color: '#1e293b' } },
       },
       {
         type: 'value',
-        name: '元',
         splitNumber: 4,
-        nameTextStyle: { fontSize: 10, color: '#64748b' },
-        axisLabel: { fontSize: 10, color: '#94a3b8' },
+        axisLabel: { fontSize: 10, color: '#cbd5e1' },
         splitLine: { show: false },
       },
     ],
@@ -282,7 +298,7 @@ function renderLoadChart() {
         if (!route) return '';
         return [
           `<strong>车次 #${route.vehicleIndex + 1}</strong>`,
-          `装载量：${route.totalLoad.toFixed(1)} / ${props.config.maxCapacity}`,
+          `装载量：${route.totalLoad.toFixed(1)} / ${props.config.maxCapacity} t`,
           `满载率：${(route.loadRate * 100).toFixed(1)}%`,
           `里程：${route.distance.toFixed(2)} km`,
         ].join('<br/>');
@@ -290,14 +306,14 @@ function renderLoadChart() {
     },
     legend: {
       top: 0,
-      textStyle: { fontSize: 10.5, color: '#94a3b8' },
+      textStyle: { fontSize: 10.5, color: '#cbd5e1' },
       itemWidth: 10,
       itemHeight: 7,
     },
     grid: {
-      left: 36,
-      right: 42,
-      top: 34,
+      left: 34,
+      right: 40,
+      top: 38,
       bottom: 24,
     },
     xAxis: {
@@ -309,26 +325,22 @@ function renderLoadChart() {
     yAxis: [
       {
         type: 'value',
-        name: '载重',
         max: (val: { max: number }) =>
           Math.max(props.config.maxCapacity, Math.ceil(val.max)),
-        nameTextStyle: { fontSize: 10, color: '#64748b' },
-        axisLabel: { fontSize: 10, color: '#94a3b8' },
+        axisLabel: { fontSize: 10, color: '#cbd5e1' },
         splitLine: { lineStyle: { color: '#1e293b' } },
       },
       {
         type: 'value',
-        name: '%',
         min: 0,
         max: 100,
-        nameTextStyle: { fontSize: 10, color: '#64748b' },
-        axisLabel: { fontSize: 10, color: '#94a3b8', formatter: '{value}%' },
+        axisLabel: { fontSize: 10, color: '#cbd5e1', formatter: '{value}%' },
         splitLine: { show: false },
       },
     ],
     series: [
       {
-        name: '实际装载量',
+        name: '实际装载量 (t)',
         type: 'bar',
         yAxisIndex: 0,
         barMaxWidth: 22,
@@ -349,7 +361,7 @@ function renderLoadChart() {
           label: {
             position: 'insideStartTop',
             distance: 4,
-            formatter: `限重 ${props.config.maxCapacity}`,
+            formatter: `限重 ${props.config.maxCapacity}t`,
             fontSize: 10,
             fontWeight: 600,
             color: '#fda4af',
@@ -497,16 +509,18 @@ watch(
 
       <div class="mt-2 grid grid-cols-2 gap-2 text-[11px]">
         <div class="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5">
-          <div class="text-[10px] font-semibold text-indigo-300">
-            优化 ({{ optimizationShortLabel }})
+          <div class="truncate text-[10px] font-semibold whitespace-nowrap text-indigo-300">
+            {{ compactOptTag }}
           </div>
-          <div class="mt-0.5 font-bold tabular-nums text-slate-100">
+          <div class="mt-0.5 font-bold whitespace-nowrap tabular-nums text-slate-100">
             {{ optimizedSolution.servedCount }} / {{ optimizedSolution.totalCount }} 个客户
           </div>
         </div>
         <div class="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5">
-          <div class="text-[10px] font-semibold text-sky-300">基准 (最近邻)</div>
-          <div class="mt-0.5 font-bold tabular-nums text-slate-100">
+          <div class="truncate text-[10px] font-semibold whitespace-nowrap text-sky-300">
+            基准 · 最近邻
+          </div>
+          <div class="mt-0.5 font-bold whitespace-nowrap tabular-nums text-slate-100">
             {{ baselineSolution.servedCount }} / {{ baselineSolution.totalCount }} 个客户
           </div>
         </div>
@@ -527,7 +541,7 @@ watch(
             未分配诊断 ({{ alertSolution.unservedClients.length }} 个)
           </h3>
         </div>
-        <span class="text-[10px] text-slate-400">点击定位节点</span>
+        <span class="text-[10px] text-slate-300">点击定位节点</span>
       </div>
 
       <!-- overload -->
@@ -543,8 +557,8 @@ watch(
             overload
           </span>
         </div>
-        <p class="mt-0.5 text-[10px] text-rose-200/80">
-          需求超单车限重 ({{ config.maxCapacity }})，需调高限重或拆单：
+        <p class="mt-0.5 text-[10px] text-rose-200/90">
+          需求超单车限重 ({{ config.maxCapacity }}t)，需调高限重或拆单：
         </p>
         <div class="workbench-scroll mt-1.5 flex max-h-24 flex-wrap gap-1 overflow-y-auto pr-0.5">
           <button
@@ -557,7 +571,7 @@ watch(
           >
             <Crosshair class="h-2.5 w-2.5 text-rose-300" />
             <span>{{ client.id }}·{{ client.label }}</span>
-            <span class="tabular-nums text-rose-300">({{ client.demand }})</span>
+            <span class="tabular-nums text-rose-300">({{ client.demand }}t)</span>
           </button>
         </div>
       </div>
@@ -575,7 +589,7 @@ watch(
             fleet_limit
           </span>
         </div>
-        <p class="mt-0.5 text-[10px] text-amber-200/80">
+        <p class="mt-0.5 text-[10px] text-amber-200/90">
           受限车辆上限 ({{ config.maxVehicles }} 辆) 或余量，需增车或提限重：
         </p>
         <div class="workbench-scroll mt-1.5 flex max-h-24 flex-wrap gap-1 overflow-y-auto pr-0.5">
@@ -589,7 +603,7 @@ watch(
           >
             <Crosshair class="h-2.5 w-2.5 text-amber-300" />
             <span>{{ client.id }}·{{ client.label }}</span>
-            <span class="tabular-nums text-amber-300">({{ client.demand }})</span>
+            <span class="tabular-nums text-amber-300">({{ client.demand }}t)</span>
           </button>
         </div>
       </div>
@@ -599,7 +613,7 @@ watch(
     <div class="grid grid-cols-2 gap-2">
       <!-- KPI 1 -->
       <div class="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
-        <div class="flex items-center justify-between text-[10.5px] text-slate-400">
+        <div class="flex items-center justify-between text-[10.5px] text-slate-300">
           <span>总配送里程</span>
           <Route class="h-3.5 w-3.5 text-indigo-400" />
         </div>
@@ -607,7 +621,7 @@ watch(
           <span class="text-base font-bold tabular-nums text-slate-50">
             {{ optimizedSolution.metrics.totalDistance.toFixed(2) }}
           </span>
-          <span class="text-[10.5px] text-slate-400">km</span>
+          <span class="text-[10.5px] text-slate-300">km</span>
         </div>
         <div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
           <template v-if="comparison.comparable && comparison.distanceSaved !== null && comparison.distanceSavedPercent !== null">
@@ -621,16 +635,16 @@ watch(
             >
               <TrendingDown class="h-2.5 w-2.5" />
               {{
-                comparison.distanceSaved >= 0
-                  ? `降 ${comparison.distanceSavedPercent.toFixed(1)}%`
-                  : `增 ${Math.abs(comparison.distanceSavedPercent).toFixed(1)}%`
+                normalizeZero(comparison.distanceSaved) >= 0
+                  ? `降 ${Math.abs(normalizeZero(comparison.distanceSavedPercent)).toFixed(1)}%`
+                  : `增 ${Math.abs(normalizeZero(comparison.distanceSavedPercent)).toFixed(1)}%`
               }}
             </span>
           </template>
-          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 whitespace-nowrap text-slate-400">
+          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 whitespace-nowrap text-slate-300">
             暂不可比
           </span>
-          <span class="whitespace-nowrap tabular-nums text-slate-500">
+          <span class="whitespace-nowrap tabular-nums text-slate-300">
             基线 {{ baselineSolution.metrics.totalDistance.toFixed(1) }}
           </span>
         </div>
@@ -638,12 +652,12 @@ watch(
 
       <!-- KPI 2 -->
       <div class="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
-        <div class="flex items-center justify-between text-[10.5px] text-slate-400">
+        <div class="flex items-center justify-between text-[10.5px] text-slate-300">
           <span>总配送成本</span>
           <CircleDollarSign class="h-3.5 w-3.5 text-emerald-400" />
         </div>
         <div class="mt-1 flex items-baseline gap-0.5">
-          <span class="text-[11px] text-slate-400">¥</span>
+          <span class="text-[11px] text-slate-300">¥</span>
           <span class="text-base font-bold tabular-nums text-slate-50">
             {{ optimizedSolution.metrics.totalCost.toFixed(1) }}
           </span>
@@ -659,16 +673,16 @@ watch(
               ]"
             >
               {{
-                comparison.costSaved >= 0
-                  ? `省 ${comparison.costSavedPercent.toFixed(1)}%`
-                  : `增 ${Math.abs(comparison.costSavedPercent).toFixed(1)}%`
+                normalizeZero(comparison.costSaved) >= 0
+                  ? `省 ${Math.abs(normalizeZero(comparison.costSavedPercent)).toFixed(1)}%`
+                  : `增 ${Math.abs(normalizeZero(comparison.costSavedPercent)).toFixed(1)}%`
               }}
             </span>
           </template>
-          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 whitespace-nowrap text-slate-400">
+          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 whitespace-nowrap text-slate-300">
             暂不可比
           </span>
-          <span class="whitespace-nowrap tabular-nums text-slate-500">
+          <span class="whitespace-nowrap tabular-nums text-slate-300">
             基线 ¥{{ baselineSolution.metrics.totalCost.toFixed(0) }}
           </span>
         </div>
@@ -676,7 +690,7 @@ watch(
 
       <!-- KPI 3 -->
       <div class="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
-        <div class="flex items-center justify-between text-[10.5px] text-slate-400">
+        <div class="flex items-center justify-between text-[10.5px] text-slate-300">
           <span>派车数量</span>
           <Truck class="h-3.5 w-3.5 text-indigo-400" />
         </div>
@@ -684,17 +698,17 @@ watch(
           <span class="text-base font-bold tabular-nums text-slate-50">
             {{ optimizedSolution.metrics.vehiclesUsed }}
           </span>
-          <span class="text-[10.5px] text-slate-400">/ {{ config.maxVehicles }} 辆</span>
+          <span class="text-[10.5px] text-slate-300">/ {{ config.maxVehicles }} 辆</span>
         </div>
         <div class="mt-1 flex items-center gap-1 text-[10px]">
           <template v-if="comparison.comparable">
             <span
               :class="[
-                'rounded-full px-1.5 py-0.5 font-semibold',
+                'rounded-full px-1.5 py-0.5 font-semibold whitespace-nowrap',
                 comparison.vehiclesSaved > 0
                   ? 'bg-emerald-500/15 text-emerald-300'
                   : comparison.vehiclesSaved === 0
-                    ? 'bg-slate-800 text-slate-300'
+                    ? 'bg-slate-800 text-slate-200'
                     : 'bg-amber-500/15 text-amber-300',
               ]"
             >
@@ -707,10 +721,10 @@ watch(
               }}
             </span>
           </template>
-          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 text-slate-400">
+          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 whitespace-nowrap text-slate-300">
             暂不可比
           </span>
-          <span class="truncate text-slate-500">
+          <span class="truncate text-slate-300">
             基线 {{ baselineSolution.metrics.vehiclesUsed }} 辆
           </span>
         </div>
@@ -718,7 +732,7 @@ watch(
 
       <!-- KPI 4 -->
       <div class="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
-        <div class="flex items-center justify-between text-[10.5px] text-slate-400">
+        <div class="flex items-center justify-between text-[10.5px] text-slate-300">
           <span>平均满载率</span>
           <Gauge class="h-3.5 w-3.5 text-amber-400" />
         </div>
@@ -726,25 +740,25 @@ watch(
           <span class="text-base font-bold tabular-nums text-slate-50">
             {{ (optimizedSolution.metrics.avgLoadRate * 100).toFixed(1) }}
           </span>
-          <span class="text-[10.5px] text-slate-400">%</span>
+          <span class="text-[10.5px] text-slate-300">%</span>
         </div>
         <div class="mt-1 flex items-center gap-1 text-[10px]">
           <template v-if="comparison.comparable">
             <span
               :class="[
-                'rounded-full px-1.5 py-0.5 font-semibold',
+                'rounded-full px-1.5 py-0.5 font-semibold whitespace-nowrap',
                 loadRateDiffPct >= 0
                   ? 'bg-indigo-500/20 text-indigo-300'
-                  : 'bg-slate-800 text-slate-300',
+                  : 'bg-slate-800 text-slate-200',
               ]"
             >
-              {{ loadRateDiffPct >= 0 ? `+${loadRateDiffPct.toFixed(1)}%` : `${loadRateDiffPct.toFixed(1)}%` }}
+              {{ formatSignedDelta(loadRateDiffPct, 1, '%') }}
             </span>
           </template>
-          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 text-slate-400">
+          <span v-else class="rounded-full bg-slate-800 px-1.5 py-0.5 whitespace-nowrap text-slate-300">
             暂不可比
           </span>
-          <span class="truncate text-slate-500">
+          <span class="truncate text-slate-300">
             基线 {{ (baselineSolution.metrics.avgLoadRate * 100).toFixed(1) }}%
           </span>
         </div>
@@ -758,20 +772,20 @@ watch(
     >
       <div class="grid grid-cols-2 gap-2">
         <div class="rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5">
-          <div class="text-[10px] text-slate-400">理论最少车数下界</div>
+          <div class="text-[10px] text-slate-300">理论最少车数下界</div>
           <div class="mt-0.5 flex items-center justify-between gap-1">
             <span class="font-bold tabular-nums text-slate-100">
               {{ minVehiclesLowerBound }} 辆
             </span>
             <span
               v-if="reachedVehicleLowerBound"
-              class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300"
+              class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold whitespace-nowrap text-emerald-300"
             >
               已达下界
             </span>
             <span
               v-else-if="minVehiclesLowerBound > 0"
-              class="text-[9.5px] tabular-nums text-slate-500"
+              class="text-[9.5px] tabular-nums text-slate-400"
             >
               ⌈Σq/Q⌉
             </span>
@@ -779,7 +793,7 @@ watch(
         </div>
 
         <div class="rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5">
-          <div class="text-[10px] text-slate-400">局部搜索较初始解</div>
+          <div class="text-[10px] text-slate-300">局部搜索较初始解</div>
           <div class="mt-0.5 font-bold tabular-nums">
             <template v-if="optimizedSolution.optimizationLevel === 'cw_only'">
               <span class="text-[10px] font-medium text-slate-400">仅 CW 初始解</span>
@@ -794,18 +808,25 @@ watch(
                 增覆盖 +{{ localSearchStats.finalServedCount - localSearchStats.initialServedCount }} 点
               </span>
             </template>
-            <template v-else-if="localSearchStats">
+            <template v-else-if="localSearchSummary">
               <span
-                :class="
-                  localSearchStats.distanceSaved > 1e-4
-                    ? 'text-emerald-300'
-                    : 'text-slate-300'
-                "
+                data-testid="local-search-summary-primary"
+                :class="[
+                  localSearchSummary.isZero
+                    ? 'text-[10px] font-medium text-slate-300'
+                    : localSearchSummary.isImproved
+                      ? 'text-emerald-300'
+                      : 'text-amber-300',
+                ]"
               >
-                -{{ localSearchStats.distanceSavedPercent.toFixed(2) }}%
+                {{ localSearchSummary.primaryText }}
               </span>
-              <span class="ml-1 text-[9.5px] font-normal text-slate-400">
-                (-{{ localSearchStats.distanceSaved.toFixed(1) }}km)
+              <span
+                v-if="localSearchSummary.secondaryText"
+                data-testid="local-search-summary-secondary"
+                class="ml-1 text-[9.5px] font-normal text-slate-300"
+              >
+                {{ localSearchSummary.secondaryText }}
               </span>
             </template>
             <template v-else>
@@ -816,11 +837,11 @@ watch(
       </div>
 
       <div
-        class="flex items-start gap-1.5 rounded-lg border border-slate-800/80 bg-slate-950/60 px-2 py-1.5 text-[10px] leading-snug text-slate-400"
+        class="flex items-start gap-1.5 rounded-lg border border-slate-800/80 bg-slate-950/60 px-2 py-1.5 text-[10px] leading-snug text-slate-300"
       >
         <Info class="mt-0.5 h-3 w-3 shrink-0 text-sky-400" />
         <span>
-          估算里程 = 平面直线距离 × 迂回系数 (<strong class="text-slate-200">{{ detourFactor.toFixed(2) }}</strong>)，不含真实路网/交通/时间窗约束；当前为启发式对比而非全局最优证明。
+          估算里程 = 平面直线距离 × 迂回系数 (<strong class="text-slate-100">{{ detourFactor.toFixed(2) }}</strong>)，不含真实路网/交通/时间窗约束；当前为启发式对比而非全局最优证明。
         </span>
       </div>
     </section>
@@ -828,10 +849,10 @@ watch(
     <!-- 4. ECharts 图表 (a) -->
     <div class="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
       <div class="mb-1 flex items-center justify-between">
-        <h3 class="text-[11px] font-bold text-slate-200">
+        <h3 class="text-[11px] font-bold text-slate-100">
           基准 vs 优化 · 总里程与总成本
         </h3>
-        <span class="text-[10px] text-slate-500">ECharts 双轴图</span>
+        <span class="text-[10px] text-slate-400">ECharts 双轴图</span>
       </div>
       <div ref="compareChartEl" class="h-36 w-full" />
     </div>
@@ -839,10 +860,10 @@ watch(
     <!-- 5. ECharts 图表 (b) -->
     <div class="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
       <div class="mb-1 flex items-center justify-between">
-        <h3 class="text-[11px] font-bold text-slate-200">
+        <h3 class="text-[11px] font-bold text-slate-100">
           {{ inspectedScheme === 'baseline' ? '基准方案' : '优化方案' }} · 车次装载与满载率
         </h3>
-        <span class="text-[10px] text-slate-500">悬停/点击联动</span>
+        <span class="text-[10px] text-slate-400">悬停/点击联动</span>
       </div>
       <div ref="loadChartEl" class="h-36 w-full" />
     </div>
@@ -857,7 +878,7 @@ watch(
       :allow-scheme-switch="viewMode === 'split' || viewMode === 'compare'"
       :selected-vehicle-index="activeSelectedIndexForInspected"
       :hovered-vehicle-index="activeHoveredIndexForInspected"
-      :optimization-short-label="optimizationShortLabel"
+      :optimization-short-label="compactOptTag"
       @update:active-scheme="inspectedScheme = $event"
       @select-route="
         emit(

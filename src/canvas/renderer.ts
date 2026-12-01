@@ -47,6 +47,8 @@ export interface CanvasRenderState {
   distanceScale?: number;
   showAnimation?: boolean;
   animationProgress?: number;
+  showNodeIds?: boolean;
+  altPeekBaseline?: boolean;
 }
 
 function clampZoom(zoom: number): number {
@@ -722,13 +724,14 @@ export class VrpCanvasRenderer {
     baseline: VrpSolution,
     nodeMap: ReadonlyMap<string, VrpNode>,
   ): void {
+    const NORMAL_OFFSET_PX = 2.5;
     ctx.save();
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = this.state.altPeekBaseline ? 2.5 : 2.2;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    ctx.globalAlpha = 0.55;
-    ctx.setLineDash([6, 5]);
+    ctx.globalAlpha = this.state.altPeekBaseline ? 0.95 : 0.72;
+    ctx.setLineDash([7, 5]);
 
     for (const route of baseline.routes) {
       const pts = route.nodeIds
@@ -739,9 +742,17 @@ export class VrpCanvasRenderer {
       if (pts.length < 2) continue;
 
       ctx.beginPath();
-      ctx.moveTo(pts[0].cx, pts[0].cy);
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(pts[i].cx, pts[i].cy);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const dx = b.cx - a.cx;
+        const dy = b.cy - a.cy;
+        const len = Math.hypot(dx, dy);
+        if (len <= 1e-4) continue;
+        const nx = (-dy / len) * NORMAL_OFFSET_PX;
+        const ny = (dx / len) * NORMAL_OFFSET_PX;
+        ctx.moveTo(a.cx + nx, a.cy + ny);
+        ctx.lineTo(b.cx + nx, b.cy + ny);
       }
       ctx.stroke();
     }
@@ -757,6 +768,9 @@ export class VrpCanvasRenderer {
   ): void {
     const activeHighlight =
       this.state.hoveredVehicleIndex ?? this.state.selectedVehicleIndex ?? null;
+    const altDimmed = Boolean(
+      this.state.compareMode && this.state.altPeekBaseline,
+    );
 
     for (const route of solution.routes) {
       const pts = route.nodeIds
@@ -766,11 +780,11 @@ export class VrpCanvasRenderer {
 
       if (pts.length < 2) continue;
 
-      const isHighlighted = activeHighlight === route.vehicleIndex;
-      const isDimmed = activeHighlight !== null && !isHighlighted;
+      const isHighlighted = !altDimmed && activeHighlight === route.vehicleIndex;
+      const isDimmed = !altDimmed && activeHighlight !== null && !isHighlighted;
 
       ctx.save();
-      ctx.globalAlpha = isDimmed ? 0.16 : 1;
+      ctx.globalAlpha = altDimmed ? 0.15 : isDimmed ? 0.16 : 1;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
 
@@ -822,25 +836,30 @@ export class VrpCanvasRenderer {
   ): void {
     const activeHighlight =
       this.state.hoveredVehicleIndex ?? this.state.selectedVehicleIndex ?? null;
+    const altDimmed = Boolean(
+      this.state.compareMode && this.state.altPeekBaseline,
+    );
 
     for (const route of routes) {
       const pose = getTruckPoseOnRoute(route, nodeMap, vp, progress);
       if (!pose) continue;
 
       const isDimmed =
-        activeHighlight !== null && activeHighlight !== route.vehicleIndex;
+        !altDimmed &&
+        activeHighlight !== null &&
+        activeHighlight !== route.vehicleIndex;
 
       ctx.save();
-      ctx.globalAlpha = isDimmed ? 0.25 : 1;
+      ctx.globalAlpha = altDimmed ? 0.15 : isDimmed ? 0.25 : 1;
 
       // 光晕圆环
       ctx.beginPath();
       ctx.arc(pose.cx, pose.cy, 13, 0, Math.PI * 2);
       ctx.fillStyle = route.color;
-      ctx.globalAlpha = isDimmed ? 0.08 : 0.26;
+      ctx.globalAlpha = altDimmed ? 0.05 : isDimmed ? 0.08 : 0.26;
       ctx.fill();
 
-      ctx.globalAlpha = isDimmed ? 0.25 : 1;
+      ctx.globalAlpha = altDimmed ? 0.15 : isDimmed ? 0.25 : 1;
 
       // 朝向车头的小货车图标
       ctx.save();
@@ -1058,6 +1077,20 @@ export class VrpCanvasRenderer {
       ctx.fillStyle = '#f8fafc';
       ctx.fillText(formatDemandLabel(node.demand), pos.cx, pos.cy + 0.5);
       ctx.restore();
+
+      // 开启“显示编号”时在节点下方绘制清晰客户 ID（如 c1、c2）
+      if (this.state.showNodeIds) {
+        ctx.save();
+        ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#020617';
+        ctx.strokeText(node.id, pos.cx, pos.cy + radius + 3);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText(node.id, pos.cx, pos.cy + radius + 3);
+        ctx.restore();
+      }
 
       // 单点超载右上角加红色 `!` 警戒角标，强化与缺车的视觉区分
       if (unservedReason === 'overload') {

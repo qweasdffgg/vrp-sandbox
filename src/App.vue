@@ -116,6 +116,9 @@ const sharedCamera = ref<CanvasCamera>({ ...DEFAULT_CAMERA });
 const rightPanelCollapsed = ref<boolean>(false);
 const leftPanelManualCollapsed = ref<boolean>(false);
 const leftDrawerOpen = ref<boolean>(false);
+const isDrawerSliderDragging = ref<boolean>(false);
+const showNodeIds = ref<boolean>(false);
+const altPeekBaseline = ref<boolean>(false);
 const showQuickTip = ref<boolean>(true);
 
 const isCompactDesktop = computed(
@@ -192,6 +195,14 @@ const customerCount = computed(
 const selectedNode = computed(
   () => nodes.value.find((n) => n.id === selectedNodeId.value) ?? null,
 );
+
+const splitEditorDockBottom = computed(() => {
+  if (!selectedNode.value) return false;
+  const relY =
+    (selectedNode.value.y - sharedCamera.value.centerY) *
+    sharedCamera.value.zoom;
+  return relY < -300;
+});
 
 const activeSingleSolution = computed<VrpSolution>(() =>
   viewMode.value === 'baseline'
@@ -329,6 +340,19 @@ function handleGlobalKeydown(event: KeyboardEvent) {
     return;
   }
 
+  // 叠层模式下按住 Alt 键临时透视基准路线（已通过上方 isEditableTarget 隔离输入框）
+  if (
+    !showAlgorithmModal.value &&
+    viewMode.value === 'compare' &&
+    (event.key === 'Alt' ||
+      event.code === 'AltLeft' ||
+      event.code === 'AltRight')
+  ) {
+    event.preventDefault();
+    altPeekBaseline.value = true;
+    return;
+  }
+
   if (showAlgorithmModal.value || event.altKey) return;
 
   // Escape：关闭临时展开的参数抽屉
@@ -372,6 +396,16 @@ function handleGlobalKeydown(event: KeyboardEvent) {
 }
 
 function handleGlobalKeyup(event: KeyboardEvent) {
+  if (
+    event.key === 'Alt' ||
+    event.code === 'AltLeft' ||
+    event.code === 'AltRight' ||
+    !event.altKey
+  ) {
+    if (altPeekBaseline.value) {
+      altPeekBaseline.value = false;
+    }
+  }
   if (event.code !== 'Space') return;
   if (!spaceKeyDown.value) return;
   spaceKeyDown.value = false;
@@ -390,6 +424,14 @@ function handleGlobalKeyup(event: KeyboardEvent) {
 function handleWindowBlur() {
   spaceKeyDown.value = false;
   spacePanUsed = false;
+  altPeekBaseline.value = false;
+  isDrawerSliderDragging.value = false;
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) {
+    handleWindowBlur();
+  }
 }
 
 function handleWindowResize() {
@@ -399,12 +441,20 @@ function handleWindowResize() {
 watch(useFloatingLeftDrawer, (floating) => {
   if (!floating) {
     leftDrawerOpen.value = false;
+    isDrawerSliderDragging.value = false;
+  }
+});
+
+watch(leftDrawerOpen, (open) => {
+  if (!open) {
+    isDrawerSliderDragging.value = false;
   }
 });
 
 watch(viewMode, () => {
   selectedRouteTarget.value = null;
   hoveredRouteTarget.value = null;
+  altPeekBaseline.value = false;
 });
 
 function handleToggleLeftPanel() {
@@ -493,6 +543,7 @@ onMounted(() => {
   document.addEventListener('keydown', handleGlobalKeydown, true);
   window.addEventListener('keyup', handleGlobalKeyup);
   window.addEventListener('blur', handleWindowBlur);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
 
   if (typeof Worker !== 'undefined') {
     vrpWorker = new Worker(
@@ -520,6 +571,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', handleGlobalKeydown, true);
   window.removeEventListener('keyup', handleGlobalKeyup);
   window.removeEventListener('blur', handleWindowBlur);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
   if (solveDebounceTimer !== null) {
     clearTimeout(solveDebounceTimer);
   }
@@ -835,10 +887,15 @@ function handleImportScenario(payload: {
       >
         <aside
           data-testid="left-drawer-overlay"
-          class="workbench-scroll relative z-10 flex h-full w-[300px] shrink-0 flex-col border-r border-slate-700 bg-slate-900/98 shadow-2xl"
+          :class="[
+            'workbench-scroll relative z-10 flex h-full w-[300px] shrink-0 flex-col border-r border-slate-700 transition-opacity duration-150',
+            isDrawerSliderDragging
+              ? 'bg-slate-900/45 opacity-55 shadow-lg'
+              : 'bg-slate-900/98 opacity-100 shadow-2xl',
+          ]"
         >
           <div
-            class="flex shrink-0 items-center justify-between border-b border-slate-800 px-3.5 py-2.5 text-xs"
+            class="flex shrink-0 items-center justify-between border-b border-slate-800 px-3 py-2 text-xs"
           >
             <span class="flex items-center gap-1.5 font-bold text-slate-100">
               <SlidersHorizontal class="h-3.5 w-3.5 text-indigo-400" />
@@ -853,7 +910,7 @@ function handleImportScenario(payload: {
               <X class="h-4 w-4" />
             </button>
           </div>
-          <div class="workbench-scroll flex-1 overflow-y-auto p-3">
+          <div class="workbench-scroll flex-1 overflow-y-auto p-2.5">
             <ControlPanel
               :config="config"
               :nodes="nodes"
@@ -864,27 +921,20 @@ function handleImportScenario(payload: {
               @update:config="handleUpdateConfig"
               @update-node="handleUpdateNode"
               @delete-node="handleDeleteNode"
+              @slider-drag-change="isDrawerSliderDragging = $event"
             />
           </div>
         </aside>
         <div
-          class="flex-1 bg-slate-950/45 backdrop-blur-[1px]"
+          :class="[
+            'flex-1 transition-colors duration-150',
+            isDrawerSliderDragging
+              ? 'bg-transparent'
+              : 'bg-slate-950/45 backdrop-blur-[1px]',
+          ]"
           @click="leftDrawerOpen = false"
         />
       </div>
-
-      <!-- 左侧折叠态悬浮展开触发钮（不挤占主画布宽度） -->
-      <button
-        v-if="!showDockedLeftPanel && !leftDrawerOpen"
-        type="button"
-        data-testid="floating-open-params"
-        title="点击临时展开左侧参数面板"
-        @click="handleToggleLeftPanel"
-        class="absolute top-1/2 left-0 z-20 flex -translate-y-1/2 flex-col items-center gap-1 rounded-r-xl border border-l-0 border-indigo-500/40 bg-slate-900/95 px-1.5 py-2.5 text-[10px] font-semibold text-indigo-200 shadow-lg transition hover:border-indigo-400 hover:bg-indigo-950/90 hover:text-white"
-      >
-        <SlidersHorizontal class="h-3.5 w-3.5 text-indigo-400" />
-        <span class="[writing-mode:vertical-rl]">参数</span>
-      </button>
 
       <!-- 中央自适应主画布工作区 -->
       <main
@@ -912,111 +962,117 @@ function handleImportScenario(payload: {
           @update:view-mode="viewMode = $event"
         />
 
-        <!-- 分屏模式下的共用就地节点编辑条（避免左右双画布重复出现导致高度不对齐） -->
-        <div
-          v-if="viewMode === 'split' && selectedNode"
-          data-testid="inline-node-editor"
-          class="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-indigo-500/35 bg-indigo-950/60 px-3 py-1.5 text-[11px]"
-        >
-          <div class="flex min-w-0 flex-1 items-center gap-2">
-            <span
-              :class="[
-                'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold',
-                selectedNode.type === 'depot'
-                  ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
-                  : 'bg-indigo-600 text-white',
-              ]"
-            >
-              {{ selectedNode.id }}
-            </span>
-            <input
-              type="text"
-              aria-label="就地编辑节点名称"
-              :value="selectedNode.label"
-              @input="
-                handleUpdateNode({
-                  id: selectedNode.id,
-                  label: ($event.target as HTMLInputElement).value,
-                })
-              "
-              class="min-w-0 max-w-[180px] flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-400"
-            />
-            <span class="font-mono text-[10px] tabular-nums text-slate-400">
-              ({{ selectedNode.x.toFixed(0) }}, {{ selectedNode.y.toFixed(0) }})
-            </span>
-          </div>
+        <!-- 主画布舞台（绝对定位悬浮编辑条不占文档流高度，彻底消除 43px 跳动） -->
+        <div class="relative min-h-0 flex-1 overflow-hidden">
+          <!-- 分屏模式下的共用绝对定位悬浮节点编辑条 -->
+          <div
+            v-if="viewMode === 'split' && selectedNode"
+            data-testid="inline-node-editor"
+            @mousedown.stop
+            @dblclick.stop
+            @wheel.stop
+            :class="[
+              'absolute left-1/2 z-30 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center justify-between gap-2 rounded-xl border border-indigo-500/50 bg-slate-900/95 px-3 py-1.5 text-[11px] shadow-2xl backdrop-blur-md',
+              splitEditorDockBottom ? 'bottom-9' : 'top-10',
+            ]"
+          >
+            <div class="flex min-w-0 items-center gap-2">
+              <span
+                :class="[
+                  'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold',
+                  selectedNode.type === 'depot'
+                    ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                    : 'bg-indigo-600 text-white',
+                ]"
+              >
+                {{ selectedNode.id }}
+              </span>
+              <input
+                type="text"
+                aria-label="就地编辑节点名称"
+                :value="selectedNode.label"
+                @input="
+                  handleUpdateNode({
+                    id: selectedNode.id,
+                    label: ($event.target as HTMLInputElement).value,
+                  })
+                "
+                class="w-32 min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-400"
+              />
+              <span class="shrink-0 font-mono text-[10px] tabular-nums text-slate-300">
+                ({{ selectedNode.x.toFixed(0) }}, {{ selectedNode.y.toFixed(0) }})
+              </span>
+            </div>
 
-          <div class="flex shrink-0 items-center gap-2">
-            <template v-if="selectedNode.type === 'customer'">
-              <span class="text-[10px] text-slate-400">需求</span>
-              <div class="inline-flex items-center overflow-hidden rounded border border-slate-700 bg-slate-900">
+            <div class="flex shrink-0 items-center gap-2">
+              <template v-if="selectedNode.type === 'customer'">
+                <span class="text-[10px] whitespace-nowrap text-slate-300">需求 (t)</span>
+                <div class="inline-flex items-center overflow-hidden rounded border border-slate-700 bg-slate-950">
+                  <button
+                    type="button"
+                    aria-label="减少需求"
+                    @click="stepSelectedNodeDemand(-0.5)"
+                    class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
+                  >
+                    <Minus class="h-3 w-3" />
+                  </button>
+                  <input
+                    type="number"
+                    min="0"
+                    max="200"
+                    step="0.5"
+                    aria-label="就地编辑客户需求"
+                    :value="selectedNode.demand"
+                    @input="
+                      handleUpdateNode({
+                        id: selectedNode.id,
+                        demand: Math.max(
+                          0,
+                          Math.round(
+                            (Number(($event.target as HTMLInputElement).value) || 0) * 10,
+                          ) / 10,
+                        ),
+                      })
+                    "
+                    class="w-12 border-x border-slate-700 bg-slate-950 py-0.5 text-center text-[11px] font-bold tabular-nums text-slate-100 outline-none"
+                  />
+                  <button
+                    type="button"
+                    aria-label="增加需求"
+                    @click="stepSelectedNodeDemand(0.5)"
+                    class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
+                  >
+                    <Plus class="h-3 w-3" />
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  aria-label="减少需求"
-                  @click="stepSelectedNodeDemand(-0.5)"
-                  class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
+                  data-testid="inline-delete-node"
+                  aria-label="删除选中客户"
+                  @click="handleDeleteNode(selectedNode.id)"
+                  class="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-rose-300 transition hover:bg-rose-500/25"
                 >
-                  <Minus class="h-3 w-3" />
+                  <Trash2 class="h-3 w-3" />
+                  <span>删除 (Del)</span>
                 </button>
-                <input
-                  type="number"
-                  min="0"
-                  max="200"
-                  step="0.5"
-                  aria-label="就地编辑客户需求"
-                  :value="selectedNode.demand"
-                  @input="
-                    handleUpdateNode({
-                      id: selectedNode.id,
-                      demand: Math.max(
-                        0,
-                        Math.round(
-                          (Number(($event.target as HTMLInputElement).value) || 0) * 10,
-                        ) / 10,
-                      ),
-                    })
-                  "
-                  class="w-12 border-x border-slate-700 bg-slate-950 py-0.5 text-center text-[11px] font-bold tabular-nums text-slate-100 outline-none"
-                />
-                <button
-                  type="button"
-                  aria-label="增加需求"
-                  @click="stepSelectedNodeDemand(0.5)"
-                  class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
-                >
-                  <Plus class="h-3 w-3" />
-                </button>
-              </div>
+              </template>
+
+              <span v-else class="text-[10px] font-medium whitespace-nowrap text-amber-300">
+                中心仓需求固定 0t（可拖拽调整位置）
+              </span>
 
               <button
                 type="button"
-                data-testid="inline-delete-node"
-                aria-label="删除选中客户"
-                @click="handleDeleteNode(selectedNode.id)"
-                class="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25"
+                aria-label="关闭节点编辑"
+                @click="selectedNodeId = null"
+                class="rounded p-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
               >
-                <Trash2 class="h-3 w-3" />
-                <span>删除 (Del)</span>
+                <X class="h-3.5 w-3.5" />
               </button>
-            </template>
-
-            <span v-else class="text-[10px] font-medium text-amber-300">
-              中心仓需求固定 0（可拖拽调整位置）
-            </span>
-
-            <button
-              type="button"
-              aria-label="关闭节点编辑"
-              @click="selectedNodeId = null"
-              class="rounded p-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
-            >
-              <X class="h-3.5 w-3.5" />
-            </button>
+            </div>
           </div>
-        </div>
 
-        <!-- 主画布舞台 -->
-        <div class="min-h-0 flex-1 overflow-hidden">
           <!-- 左右分屏同步缩放/平移对比 -->
           <div
             v-if="viewMode === 'split'"
@@ -1050,9 +1106,11 @@ function handleImportScenario(payload: {
               :detour-factor="detourFactor"
               :max-capacity="config.maxCapacity"
               :show-inline-editor="false"
+              :show-node-ids="showNodeIds"
               @update:camera="sharedCamera = $event"
               @reset-camera="handleResetCamera"
               @space-pan-used="spacePanUsed = true"
+              @update:show-node-ids="showNodeIds = $event"
               @add-node="handleAddNode"
               @node-drag-start="handleNodeDragStart"
               @update-node-position="handleUpdateNodePosition"
@@ -1097,9 +1155,11 @@ function handleImportScenario(payload: {
               :detour-factor="detourFactor"
               :max-capacity="config.maxCapacity"
               :show-inline-editor="false"
+              :show-node-ids="showNodeIds"
               @update:camera="sharedCamera = $event"
               @reset-camera="handleResetCamera"
               @space-pan-used="spacePanUsed = true"
+              @update:show-node-ids="showNodeIds = $event"
               @add-node="handleAddNode"
               @node-drag-start="handleNodeDragStart"
               @update-node-position="handleUpdateNodePosition"
@@ -1148,9 +1208,12 @@ function handleImportScenario(payload: {
             :distance-scale="config.distanceScale"
             :detour-factor="detourFactor"
             :max-capacity="config.maxCapacity"
+            :show-node-ids="showNodeIds"
+            :alt-peek-baseline="altPeekBaseline"
             @update:camera="sharedCamera = $event"
             @reset-camera="handleResetCamera"
             @space-pan-used="spacePanUsed = true"
+            @update:show-node-ids="showNodeIds = $event"
             @add-node="handleAddNode"
             @node-drag-start="handleNodeDragStart"
             @update-node-position="handleUpdateNodePosition"
@@ -1212,9 +1275,9 @@ function handleImportScenario(payload: {
       class="flex h-7 shrink-0 items-center justify-end gap-3 border-t border-slate-800 bg-slate-900/95 px-3 text-[11px] text-slate-400 select-none"
     >
       <span class="truncate">
-        快捷操作：<strong class="text-slate-200">双击空白</strong>加点 ·
+        快捷操作：<strong class="text-slate-200">左键/中键/空格拖</strong>平移 ·
         <strong class="text-slate-200">滚轮</strong>缩放 ·
-        <strong class="text-slate-200">中键/空格拖</strong>平移 ·
+        <strong class="text-slate-200">双击空白</strong>加点 ·
         <strong class="text-slate-200">Tab</strong> 切分屏/叠层/单图 ·
         <strong class="text-slate-200">Space</strong> 重算 ·
         <strong class="text-slate-200">R</strong> 复位 ·

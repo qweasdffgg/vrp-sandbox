@@ -159,12 +159,18 @@ function handleJsonFileSelected(event: Event) {
       <button
         type="button"
         data-testid="toggle-left-panel"
-        :title="leftPanelOpen ? '收起左侧参数面板' : '展开左侧参数面板'"
+        :title="leftPanelOpen ? '收起参数与约束面板' : '展开参数与约束面板'"
         @click="emit('toggle-left-panel')"
-        class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-700 bg-slate-800/80 text-indigo-300 transition hover:border-slate-600 hover:bg-slate-700 hover:text-white"
+        :class="[
+          'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold whitespace-nowrap transition',
+          leftPanelOpen
+            ? 'border-indigo-500/60 bg-indigo-600/25 text-indigo-100 hover:bg-indigo-600/35'
+            : 'border-indigo-500/40 bg-slate-800/90 text-indigo-200 hover:border-indigo-400 hover:bg-indigo-950/80 hover:text-white',
+        ]"
       >
-        <PanelLeftClose v-if="leftPanelOpen" class="h-3.5 w-3.5" />
-        <PanelLeftOpen v-else class="h-3.5 w-3.5" />
+        <PanelLeftClose v-if="leftPanelOpen" class="h-3.5 w-3.5 text-indigo-300" />
+        <PanelLeftOpen v-else class="h-3.5 w-3.5 text-indigo-300" />
+        <span>参数</span>
       </button>
 
       <div class="flex shrink-0 items-center gap-1.5">
@@ -342,34 +348,40 @@ function handleJsonFileSelected(event: Event) {
         type="button"
         data-testid="toolbar-undo"
         :disabled="!canUndo"
-        title="撤销上一步操作 (Ctrl+Z)"
+        :title="
+          undoCount > 0
+            ? `撤销 (Ctrl+Z) · 可撤回 ${undoCount} 步`
+            : '撤销 (Ctrl+Z) · 暂无可撤回操作'
+        "
         @click="emit('undo')"
         :class="[
-          'inline-flex h-7 items-center gap-0.5 rounded-md border px-1.5 text-[10.5px] font-semibold transition',
+          'inline-flex h-7 w-7 items-center justify-center rounded-md border transition',
           canUndo
             ? 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-indigo-500/50 hover:text-white'
             : 'cursor-not-allowed border-slate-800 bg-slate-950/50 text-slate-600',
         ]"
       >
         <Undo2 class="h-3.5 w-3.5" />
-        <span v-if="undoCount > 0" class="tabular-nums text-indigo-300">{{ undoCount }}</span>
       </button>
 
       <button
         type="button"
         data-testid="toolbar-redo"
         :disabled="!canRedo"
-        title="重做下一步操作 (Ctrl+Shift+Z)"
+        :title="
+          redoCount > 0
+            ? `重做 (Ctrl+Shift+Z) · 可重做 ${redoCount} 步`
+            : '重做 (Ctrl+Shift+Z) · 暂无可重做操作'
+        "
         @click="emit('redo')"
         :class="[
-          'inline-flex h-7 items-center gap-0.5 rounded-md border px-1.5 text-[10.5px] font-semibold transition',
+          'inline-flex h-7 w-7 items-center justify-center rounded-md border transition',
           canRedo
             ? 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-indigo-500/50 hover:text-white'
             : 'cursor-not-allowed border-slate-800 bg-slate-950/50 text-slate-600',
         ]"
       >
         <Redo2 class="h-3.5 w-3.5" />
-        <span v-if="redoCount > 0" class="tabular-nums text-indigo-300">{{ redoCount }}</span>
       </button>
     </div>
 

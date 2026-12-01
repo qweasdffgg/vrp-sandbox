@@ -10,6 +10,7 @@ import {
 import { evaluateSolutionComparison } from '../algorithms/distance';
 import type { VrpSolution } from '../types/vrp';
 import type { CanvasViewMode } from '../utils/export';
+import { formatDistanceSavedDelta, normalizeZero } from '../utils/format';
 
 const props = defineProps<{
   baselineSolution: VrpSolution;
@@ -74,7 +75,7 @@ const viewModeLabel = computed(() => {
         v-else-if="unassignedCount > 0"
         class="truncate text-[11px] font-semibold text-rose-200"
       >
-        运力受限：两方案均未分配 {{ unassignedCount }} 个客户（已服务 {{ optimizedSolution.servedCount }}/{{ optimizedSolution.totalCount }}），同口径较基准节省 {{ comparison.distanceSavedPercent?.toFixed(1) ?? '0.0' }}% 里程
+        运力受限：两方案均未分配 {{ unassignedCount }} 个客户（已服务 {{ optimizedSolution.servedCount }}/{{ optimizedSolution.totalCount }}），同口径较基准节省 {{ normalizeZero(comparison.distanceSavedPercent ?? 0).toFixed(1) }}% 里程
       </p>
 
       <p v-else class="truncate text-[11px] text-slate-300">
@@ -82,22 +83,22 @@ const viewModeLabel = computed(() => {
           v-if="
             comparison.distanceSaved !== null &&
             comparison.distanceSavedPercent !== null &&
-            comparison.distanceSaved >= 0
+            normalizeZero(comparison.distanceSaved) >= 0
           "
         >
           当前优化方案较基准节省
           <strong class="font-bold text-emerald-400 tabular-nums">
-            {{ comparison.distanceSavedPercent.toFixed(1) }}%
+            {{ normalizeZero(comparison.distanceSavedPercent).toFixed(1) }}%
           </strong>
-          里程（-{{ comparison.distanceSaved.toFixed(1) }} km）·
-          <template v-if="comparison.costSaved !== null && comparison.costSaved >= 0">
+          里程（{{ formatDistanceSavedDelta(comparison.distanceSaved, 1) }}）·
+          <template v-if="comparison.costSaved !== null && normalizeZero(comparison.costSaved) >= 0">
             节省成本
             <strong class="font-bold text-indigo-300 tabular-nums">
-              ¥{{ comparison.costSaved.toFixed(0) }}
+              ¥{{ normalizeZero(comparison.costSaved).toFixed(0) }}
             </strong>
           </template>
           <template v-else-if="comparison.costSaved !== null">
-            成本变动 +¥{{ Math.abs(comparison.costSaved).toFixed(0) }}
+            成本变动 +¥{{ Math.abs(normalizeZero(comparison.costSaved)).toFixed(0) }}
           </template>
         </template>
         <template v-else>

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import {
   ChevronDown,
   ChevronRight,
-  Coins,
   Dices,
   Keyboard,
   MapPin,
+  Ruler,
   Shuffle,
   SlidersHorizontal,
   Trash2,
@@ -37,14 +37,41 @@ const emit = defineEmits<{
     payload: { id: string; label?: string; demand?: number },
   ): void;
   (e: 'delete-node', id: string): void;
+  (e: 'slider-drag-change', active: boolean): void;
 }>();
 
 const randomCount = ref(28);
 
-// 低频高级参数默认折叠，增加留白并降低视觉拥挤感
-const showCostAdvanced = ref(false);
+// 低频高级参数默认折叠，确保高频参数在 720px 视口高度下无需滚动即可操作
+const showScaleAdvanced = ref(false);
 const showRandomGenerator = ref(false);
 const showShortcutCheat = ref(false);
+
+let sliderDragging = false;
+
+function endSliderDrag() {
+  if (!sliderDragging) return;
+  sliderDragging = false;
+  window.removeEventListener('pointerup', endSliderDrag);
+  window.removeEventListener('mouseup', endSliderDrag);
+  window.removeEventListener('pointercancel', endSliderDrag);
+  window.removeEventListener('blur', endSliderDrag);
+  emit('slider-drag-change', false);
+}
+
+function startSliderDrag() {
+  if (sliderDragging) return;
+  sliderDragging = true;
+  emit('slider-drag-change', true);
+  window.addEventListener('pointerup', endSliderDrag);
+  window.addEventListener('mouseup', endSliderDrag);
+  window.addEventListener('pointercancel', endSliderDrag);
+  window.addEventListener('blur', endSliderDrag);
+}
+
+onBeforeUnmount(() => {
+  endSliderDrag();
+});
 
 const customers = computed(() =>
   props.nodes.filter((n) => n.type === 'customer'),
@@ -131,28 +158,28 @@ function handleNodeLabelChange(label: string) {
 </script>
 
 <template>
-  <div class="space-y-3.5 text-xs text-slate-200">
-    <!-- 核心高频参数：运力约束 + 路网迂回系数 -->
-    <section class="rounded-xl border border-slate-800 bg-slate-900/90 p-3.5">
-      <div class="mb-2.5 flex items-center justify-between">
+  <div class="space-y-2.5 text-xs text-slate-200">
+    <!-- 核心高频参数：运力约束 + 路网迂回系数 + 运价（720px 高度一屏无需滚动可操作） -->
+    <section class="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
+      <div class="mb-2 flex items-center justify-between gap-1">
         <h2 class="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-100">
           <SlidersHorizontal class="h-3.5 w-3.5 text-indigo-400" />
-          核心运力与路网估算
+          核心运力与运价参数
         </h2>
         <span
           :class="[
-            'rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums',
+            'rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap tabular-nums',
             totalDemand > fleetCapacity
               ? 'bg-rose-500/20 text-rose-300'
               : 'bg-indigo-500/20 text-indigo-300',
           ]"
         >
-          需求 {{ totalDemand }} / 运力 {{ fleetCapacity }}
+          需求 {{ totalDemand }}t / 运力 {{ fleetCapacity }}t
         </span>
       </div>
 
       <!-- 总运力覆盖条 -->
-      <div class="mb-3.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+      <div class="mb-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
         <div
           :class="[
             'h-full rounded-full transition-all',
@@ -162,11 +189,11 @@ function handleNodeLabelChange(label: string) {
         />
       </div>
 
-      <div class="space-y-3.5 text-[11px]">
+      <div class="space-y-2 text-[11px]">
         <!-- 单车最大载重 -->
         <div>
-          <div class="mb-1 flex items-center justify-between">
-            <span class="text-slate-300">单车最大载重</span>
+          <div class="mb-0.5 flex items-center justify-between">
+            <span class="text-slate-200">单车最大载重 (t)</span>
             <input
               type="number"
               min="1"
@@ -190,6 +217,8 @@ function handleNodeLabelChange(label: string) {
             step="0.5"
             aria-label="单车最大载重滑块"
             :value="Math.min(50, config.maxCapacity)"
+            @pointerdown="startSliderDrag"
+            @mousedown="startSliderDrag"
             @input="
               updateConfigField(
                 'maxCapacity',
@@ -202,8 +231,8 @@ function handleNodeLabelChange(label: string) {
 
         <!-- 可用车辆上限 -->
         <div>
-          <div class="mb-1 flex items-center justify-between">
-            <span class="text-slate-300">可用车辆上限 (辆)</span>
+          <div class="mb-0.5 flex items-center justify-between">
+            <span class="text-slate-200">可用车辆上限 (辆)</span>
             <input
               type="number"
               min="1"
@@ -227,6 +256,8 @@ function handleNodeLabelChange(label: string) {
             step="1"
             aria-label="可用车辆上限滑块"
             :value="Math.min(16, config.maxVehicles)"
+            @pointerdown="startSliderDrag"
+            @mousedown="startSliderDrag"
             @input="
               updateConfigField(
                 'maxVehicles',
@@ -238,8 +269,8 @@ function handleNodeLabelChange(label: string) {
         </div>
 
         <!-- 路网迂回系数 -->
-        <div class="rounded-lg border border-slate-800/90 bg-slate-950/60 p-2.5">
-          <div class="mb-1 flex items-center justify-between">
+        <div class="rounded-lg border border-slate-800/90 bg-slate-950/60 p-2">
+          <div class="mb-0.5 flex items-center justify-between">
             <span class="font-medium text-slate-200">路网迂回系数</span>
             <input
               type="number"
@@ -265,6 +296,8 @@ function handleNodeLabelChange(label: string) {
             step="0.05"
             aria-label="路网迂回系数滑块"
             :value="detourFactor"
+            @pointerdown="startSliderDrag"
+            @mousedown="startSliderDrag"
             @input="
               updateConfigField(
                 'detourFactor',
@@ -273,9 +306,53 @@ function handleNodeLabelChange(label: string) {
             "
             class="w-full accent-indigo-500"
           />
-          <p class="mt-1 text-[10px] leading-snug text-slate-400">
-            估算里程 = 平面直线距离 × 比例尺 × <strong class="text-slate-200">{{ detourFactor.toFixed(2) }}</strong>（范围 1.0–1.6）
+          <p class="mt-0.5 text-[10px] leading-snug text-slate-300">
+            估算里程 = 直线距离 × 比例尺 × <strong class="text-slate-100">{{ detourFactor.toFixed(2) }}</strong>（1.0–1.6）
           </p>
+        </div>
+
+        <!-- 高频运价参数：每公里运费 & 固定出车费 -->
+        <div class="grid grid-cols-2 gap-2 pt-0.5">
+          <label class="block">
+            <span class="mb-0.5 block text-[10px] text-slate-300">
+              每公里运费 (元/km)
+            </span>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.5"
+              aria-label="每公里运费"
+              :value="config.costPerKm"
+              @input="
+                updateConfigField(
+                  'costPerKm',
+                  Number(($event.target as HTMLInputElement).value),
+                )
+              "
+              class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
+            />
+          </label>
+          <label class="block">
+            <span class="mb-0.5 block text-[10px] text-slate-300">
+              固定出车费 (元/辆)
+            </span>
+            <input
+              type="number"
+              min="0"
+              max="5000"
+              step="10"
+              aria-label="固定出车费"
+              :value="config.fixedCostPerVehicle"
+              @input="
+                updateConfigField(
+                  'fixedCostPerVehicle',
+                  Number(($event.target as HTMLInputElement).value),
+                )
+              "
+              class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
+            />
+          </label>
         </div>
       </div>
     </section>
@@ -283,14 +360,14 @@ function handleNodeLabelChange(label: string) {
     <!-- 选中节点编辑（仅选中时展开，平时保持面板清爽留白） -->
     <section
       v-if="selectedNode"
-      class="rounded-xl border border-indigo-500/35 bg-slate-900/90 p-3.5"
+      class="rounded-xl border border-indigo-500/35 bg-slate-900/90 p-2.5"
     >
-      <h2 class="mb-2.5 flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-100">
+      <h2 class="mb-2 flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-100">
         <MapPin class="h-3.5 w-3.5 text-indigo-400" />
         选中节点属性
       </h2>
 
-      <div class="space-y-2.5 text-[11px]">
+      <div class="space-y-2 text-[11px]">
         <div class="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5">
           <div class="flex items-center gap-1.5">
             <Warehouse
@@ -303,27 +380,27 @@ function handleNodeLabelChange(label: string) {
             />
             <span class="font-bold text-slate-100">{{ selectedNode.id }}</span>
           </div>
-          <span class="font-mono text-[10.5px] tabular-nums text-slate-400">
+          <span class="font-mono text-[10.5px] tabular-nums text-slate-300">
             ({{ selectedNode.x.toFixed(0) }}, {{ selectedNode.y.toFixed(0) }})
           </span>
         </div>
 
         <label class="block">
-          <span class="mb-1 block text-[10.5px] text-slate-400">节点名称</span>
+          <span class="mb-1 block text-[10.5px] text-slate-300">节点名称</span>
           <input
             type="text"
             :value="selectedNode.label"
             @input="
               handleNodeLabelChange(($event.target as HTMLInputElement).value)
             "
-            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 outline-none focus:border-indigo-500"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-100 outline-none focus:border-indigo-500"
           />
         </label>
 
         <div v-if="selectedNode.type === 'customer'" class="space-y-1.5">
           <div class="flex items-center justify-between">
-            <span class="text-[10.5px] text-slate-400">
-              客户需求量 (限重 {{ config.maxCapacity }})
+            <span class="text-[10.5px] text-slate-300">
+              客户需求量 (t · 限重 {{ config.maxCapacity }}t)
             </span>
             <input
               type="number"
@@ -346,6 +423,8 @@ function handleNodeLabelChange(label: string) {
             :max="Math.max(20, config.maxCapacity + 5)"
             step="0.5"
             :value="selectedNode.demand"
+            @pointerdown="startSliderDrag"
+            @mousedown="startSliderDrag"
             @input="
               handleCustomerDemandChange(
                 Number(($event.target as HTMLInputElement).value),
@@ -364,38 +443,38 @@ function handleNodeLabelChange(label: string) {
           </button>
         </div>
 
-        <p v-else class="text-[10.5px] text-slate-400">
-          配送中心需求量固定为 0，可在画布中左键拖拽调整位置。
+        <p v-else class="text-[10.5px] text-slate-300">
+          配送中心需求量固定为 0t，可在画布中左键拖拽调整位置。
         </p>
       </div>
     </section>
 
-    <!-- 低频折叠面板 1：成本与比例尺参数 -->
+    <!-- 低频折叠面板 1：比例尺设置 -->
     <section class="rounded-xl border border-slate-800 bg-slate-900/80">
       <button
         type="button"
         data-testid="accordion-cost-params"
-        @click="showCostAdvanced = !showCostAdvanced"
-        class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-slate-800/50"
+        @click="showScaleAdvanced = !showScaleAdvanced"
+        class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-slate-800/50"
       >
         <div class="flex items-center gap-1.5">
-          <ChevronDown v-if="showCostAdvanced" class="h-3.5 w-3.5 text-slate-400" />
+          <ChevronDown v-if="showScaleAdvanced" class="h-3.5 w-3.5 text-slate-400" />
           <ChevronRight v-else class="h-3.5 w-3.5 text-slate-400" />
-          <Coins class="h-3.5 w-3.5 text-amber-400" />
-          <span class="text-[11px] font-semibold text-slate-200">成本与比例尺</span>
+          <Ruler class="h-3.5 w-3.5 text-amber-400" />
+          <span class="text-[11px] font-semibold text-slate-200">地图比例尺</span>
         </div>
-        <span class="font-mono text-[10px] tabular-nums text-slate-400">
-          ¥{{ config.costPerKm }}/km · ¥{{ config.fixedCostPerVehicle }}
+        <span class="font-mono text-[10px] tabular-nums text-slate-300">
+          全图 {{ (1000 * config.distanceScale).toFixed(0) }} km
         </span>
       </button>
 
       <div
-        v-if="showCostAdvanced"
-        class="space-y-3 border-t border-slate-800 px-3.5 pt-3 pb-3.5 text-[11px]"
+        v-if="showScaleAdvanced"
+        class="space-y-2 border-t border-slate-800 px-3 pt-2.5 pb-3 text-[11px]"
       >
         <div>
           <div class="mb-1 flex items-center justify-between">
-            <span class="text-slate-400">
+            <span class="text-slate-300">
               比例尺 (全图直线 = {{ (1000 * config.distanceScale).toFixed(0) }} km)
             </span>
             <input
@@ -421,6 +500,8 @@ function handleNodeLabelChange(label: string) {
             step="0.005"
             aria-label="比例尺滑块"
             :value="Math.min(0.2, config.distanceScale)"
+            @pointerdown="startSliderDrag"
+            @mousedown="startSliderDrag"
             @input="
               updateConfigField(
                 'distanceScale',
@@ -429,47 +510,6 @@ function handleNodeLabelChange(label: string) {
             "
             class="w-full accent-indigo-500"
           />
-        </div>
-
-        <div class="grid grid-cols-2 gap-2">
-          <label class="block">
-            <span class="mb-1 block text-[10.5px] text-slate-400">
-              每公里运费 (元)
-            </span>
-            <input
-              type="number"
-              min="0"
-              max="100"
-              step="0.5"
-              :value="config.costPerKm"
-              @input="
-                updateConfigField(
-                  'costPerKm',
-                  Number(($event.target as HTMLInputElement).value),
-                )
-              "
-              class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
-            />
-          </label>
-          <label class="block">
-            <span class="mb-1 block text-[10.5px] text-slate-400">
-              固定出车费 (元)
-            </span>
-            <input
-              type="number"
-              min="0"
-              max="5000"
-              step="10"
-              :value="config.fixedCostPerVehicle"
-              @input="
-                updateConfigField(
-                  'fixedCostPerVehicle',
-                  Number(($event.target as HTMLInputElement).value),
-                )
-              "
-              class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-semibold tabular-nums text-slate-100 outline-none focus:border-indigo-500"
-            />
-          </label>
         </div>
       </div>
     </section>
@@ -480,7 +520,7 @@ function handleNodeLabelChange(label: string) {
         type="button"
         data-testid="accordion-random-gen"
         @click="showRandomGenerator = !showRandomGenerator"
-        class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-slate-800/50"
+        class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-slate-800/50"
       >
         <div class="flex items-center gap-1.5">
           <ChevronDown v-if="showRandomGenerator" class="h-3.5 w-3.5 text-slate-400" />
@@ -488,18 +528,18 @@ function handleNodeLabelChange(label: string) {
           <Shuffle class="h-3.5 w-3.5 text-indigo-400" />
           <span class="text-[11px] font-semibold text-slate-200">随机路网生成器</span>
         </div>
-        <span class="font-mono text-[10px] text-slate-400">
+        <span class="font-mono text-[10px] text-slate-300">
           Seed: {{ randomSeed }}
         </span>
       </button>
 
       <div
         v-if="showRandomGenerator"
-        class="space-y-2.5 border-t border-slate-800 px-3.5 pt-3 pb-3.5"
+        class="space-y-2 border-t border-slate-800 px-3 pt-2.5 pb-3"
       >
         <div class="flex items-center gap-2">
           <div class="flex flex-1 items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-[11px]">
-            <span class="text-slate-400">点数 (15~50)</span>
+            <span class="text-slate-300">点数 (15~50)</span>
             <input
               v-model.number="randomCount"
               type="number"
@@ -522,7 +562,7 @@ function handleNodeLabelChange(label: string) {
 
         <div class="flex items-center gap-1.5">
           <div class="flex flex-1 items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-[11px]">
-            <span class="shrink-0 text-slate-400">种子</span>
+            <span class="shrink-0 text-slate-300">种子</span>
             <input
               type="text"
               aria-label="随机种子"
@@ -550,13 +590,13 @@ function handleNodeLabelChange(label: string) {
       </div>
     </section>
 
-    <!-- 低频折叠面板 3：快捷键参考 -->
+    <!-- 低频折叠面板 3：快捷键参考（默认折叠） -->
     <section class="rounded-xl border border-slate-800 bg-slate-900/80">
       <button
         type="button"
         data-testid="accordion-shortcuts"
         @click="showShortcutCheat = !showShortcutCheat"
-        class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-slate-800/50"
+        class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-slate-800/50"
       >
         <div class="flex items-center gap-1.5">
           <ChevronDown v-if="showShortcutCheat" class="h-3.5 w-3.5 text-slate-400" />
@@ -564,22 +604,22 @@ function handleNodeLabelChange(label: string) {
           <Keyboard class="h-3.5 w-3.5 text-sky-400" />
           <span class="text-[11px] font-semibold text-slate-200">键鼠快捷键速查</span>
         </div>
-        <span class="text-[10px] text-slate-500">{{ customers.length }} 客户</span>
+        <span class="text-[10px] text-slate-400">{{ customers.length }} 客户</span>
       </button>
 
       <div
         v-if="showShortcutCheat"
-        class="grid grid-cols-2 gap-x-2 gap-y-1.5 border-t border-slate-800 px-3.5 pt-2.5 pb-3 text-[10.5px] text-slate-400"
+        class="grid grid-cols-2 gap-x-2 gap-y-1.5 border-t border-slate-800 px-3 pt-2.5 pb-3 text-[10.5px] text-slate-300"
       >
-        <span><strong class="text-slate-200">双击空白</strong>：新增客户</span>
-        <span><strong class="text-slate-200">滚轮</strong>：光标缩放</span>
-        <span><strong class="text-slate-200">中键/空格拖</strong>：平移视角</span>
-        <span><strong class="text-slate-200">Tab</strong>：切换对比视图</span>
-        <span><strong class="text-slate-200">Space</strong>：立即重算</span>
-        <span><strong class="text-slate-200">R</strong>：视角复位 100%</span>
-        <span><strong class="text-slate-200">Del</strong>：删选中节点</span>
-        <span><strong class="text-slate-200">Esc</strong>：退出输入框</span>
-        <span class="col-span-2"><strong class="text-slate-200">Ctrl+Z / Ctrl+Shift+Z</strong>：撤销 / 重做</span>
+        <span><strong class="text-slate-100">双击空白</strong>：新增客户</span>
+        <span><strong class="text-slate-100">滚轮</strong>：光标缩放</span>
+        <span><strong class="text-slate-100">左键/中键/空格拖</strong>：平移</span>
+        <span><strong class="text-slate-100">Tab</strong>：切换对比视图</span>
+        <span><strong class="text-slate-100">Alt (叠层)</strong>：透视基准</span>
+        <span><strong class="text-slate-100">Space</strong>：立即重算</span>
+        <span><strong class="text-slate-100">R</strong>：视角复位 100%</span>
+        <span><strong class="text-slate-100">Del</strong>：删选中节点</span>
+        <span class="col-span-2"><strong class="text-slate-100">Ctrl+Z / Ctrl+Shift+Z</strong>：撤销 / 重做</span>
       </div>
     </section>
   </div>

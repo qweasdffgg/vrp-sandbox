@@ -19,6 +19,7 @@ import {
   canvasToLogical,
   hitTestNode,
   hitTestRoute,
+  logicalToCanvas,
   panCameraByPixels,
   zoomCameraAtPoint,
   type CanvasCamera,
@@ -45,6 +46,8 @@ const props = withDefaults(
     maxCapacity?: number;
     defaultDemand?: number;
     showInlineEditor?: boolean;
+    showNodeIds?: boolean;
+    altPeekBaseline?: boolean;
   }>(),
   {
     solution: null,
@@ -65,6 +68,8 @@ const props = withDefaults(
     maxCapacity: 15,
     defaultDemand: 1.5,
     showInlineEditor: true,
+    showNodeIds: false,
+    altPeekBaseline: false,
   },
 );
 
@@ -72,6 +77,7 @@ const emit = defineEmits<{
   (e: 'update:camera', camera: CanvasCamera): void;
   (e: 'reset-camera'): void;
   (e: 'space-pan-used'): void;
+  (e: 'update:showNodeIds', value: boolean): void;
   (e: 'add-node', payload: { x: number; y: number; demand: number }): void;
   (e: 'node-drag-start', payload: { id: string; x: number; y: number }): void;
   (e: 'update-node-position', payload: { id: string; x: number; y: number }): void;
@@ -99,6 +105,7 @@ let dprMediaQuery: MediaQueryList | null = null;
 // 桌面鼠标拖拽节点 & 平移画布状态
 const draggingNodeId = ref<string | null>(null);
 const isPanning = ref(false);
+const pendingBlankPan = ref(false);
 const mouseDownPos = ref<{ cx: number; cy: number; clientX: number; clientY: number } | null>(null);
 const lastPanClientPos = ref<{ x: number; y: number } | null>(null);
 const hasDragged = ref(false);
@@ -106,8 +113,16 @@ const containerSize = ref({ width: 720, height: 640 });
 
 const hoveredNode = ref<VrpNode | null>(null);
 const hoveredRoute = ref<VehicleRoute | null>(null);
+const lastEmittedHoverRouteIdx = ref<number | null>(null);
 const tooltipPos = ref<{ x: number; y: number }>({ x: 0, y: 0 });
 const cursorLogical = ref<{ x: number; y: number } | null>(null);
+
+function emitHoverRouteIfChanged(nextIdx: number | null) {
+  if (lastEmittedHoverRouteIdx.value !== nextIdx) {
+    lastEmittedHoverRouteIdx.value = nextIdx;
+    emit('hover-route', nextIdx);
+  }
+}
 
 const nodeMap = computed(
   () => new Map<string, VrpNode>(props.nodes.map((n) => [n.id, n])),
@@ -116,6 +131,19 @@ const nodeMap = computed(
 const selectedNode = computed(
   () => (props.selectedNodeId ? nodeMap.value.get(props.selectedNodeId) ?? null : null),
 );
+
+const inlineEditorDockBottom = computed(() => {
+  if (!selectedNode.value) return false;
+  const cam = props.camera ?? DEFAULT_CAMERA;
+  const { width, height } = containerSize.value;
+  if (width <= 0 || height <= 0) return false;
+  const vp = renderer?.getViewport();
+  if (vp) {
+    const pos = logicalToCanvas(selectedNode.value.x, selectedNode.value.y, vp);
+    return pos.cy < 76;
+  }
+  return (selectedNode.value.y - cam.centerY) * cam.zoom < -300;
+});
 
 const selectedRoute = computed(
   () =>
@@ -236,6 +264,10 @@ function handleDprChange() {
 
 function syncRendererState() {
   if (!renderer) return;
+  const hoveredNodeRouteIdx =
+    hoveredNode.value?.type === 'customer'
+      ? (routeIndexByNodeId.value.get(hoveredNode.value.id) ?? null)
+      : null;
   renderer.setSpeed(props.animationSpeed);
   renderer.setState({
     nodes: props.nodes,
@@ -248,9 +280,14 @@ function syncRendererState() {
     hoveredNodeId: hoveredNode.value?.id ?? null,
     selectedVehicleIndex: props.selectedVehicleIndex,
     hoveredVehicleIndex:
-      hoveredRoute.value?.vehicleIndex ?? props.hoveredVehicleIndex ?? null,
+      hoveredRoute.value?.vehicleIndex ??
+      hoveredNodeRouteIdx ??
+      props.hoveredVehicleIndex ??
+      null,
     distanceScale: props.distanceScale,
     showAnimation: props.animating,
+    showNodeIds: props.showNodeIds,
+    altPeekBaseline: props.altPeekBaseline,
   });
 }
 
@@ -331,17 +368,28 @@ function handleMouseDown(event: MouseEvent) {
   hasDragged.value = false;
 
   if (hitNode) {
+    pendingBlankPan.value = false;
     draggingNodeId.value = hitNode.id;
     hoveredNode.value = hitNode;
-    if (hoveredRoute.value) {
-      hoveredRoute.value = null;
-      emit('hover-route', null);
-    }
+    hoveredRoute.value = null;
+    const nodeRouteIdx =
+      hitNode.type === 'customer'
+        ? (routeIndexByNodeId.value.get(hitNode.id) ?? null)
+        : null;
+    emitHoverRouteIfChanged(nodeRouteIdx);
     tooltipPos.value = { x: cx, y: cy };
     syncRendererState();
     attachWindowMouseListeners();
   } else {
     draggingNodeId.value = null;
+    // 空白区域单次左键按下时预备平移（移动超过 4px 阈值才激活，避免干扰单击与双击加点）
+    if (event.detail < 2) {
+      pendingBlankPan.value = true;
+      lastPanClientPos.value = { x: event.clientX, y: event.clientY };
+      attachWindowMouseListeners();
+    } else {
+      pendingBlankPan.value = false;
+    }
   }
 }
 
@@ -352,10 +400,12 @@ function updateHoverStateAt(cx: number, cy: number) {
   const nodeHit = hitTestNode(cx, cy, props.nodes, vp, 6);
   if (nodeHit) {
     hoveredNode.value = nodeHit;
-    if (hoveredRoute.value) {
-      hoveredRoute.value = null;
-      emit('hover-route', null);
-    }
+    hoveredRoute.value = null;
+    const nodeRouteIdx =
+      nodeHit.type === 'customer'
+        ? (routeIndexByNodeId.value.get(nodeHit.id) ?? null)
+        : null;
+    emitHoverRouteIfChanged(nodeRouteIdx);
     tooltipPos.value = { x: cx, y: cy };
     syncRendererState();
     return;
@@ -366,12 +416,8 @@ function updateHoverStateAt(cx: number, cy: number) {
     : null;
 
   hoveredNode.value = null;
-  const prevIdx = hoveredRoute.value?.vehicleIndex ?? null;
-  const nextIdx = routeHit?.vehicleIndex ?? null;
   hoveredRoute.value = routeHit;
-  if (prevIdx !== nextIdx) {
-    emit('hover-route', nextIdx);
-  }
+  emitHoverRouteIfChanged(routeHit?.vehicleIndex ?? null);
   if (routeHit) {
     tooltipPos.value = { x: cx, y: cy };
   }
@@ -384,7 +430,7 @@ function handleMouseMove(event: MouseEvent) {
   const vp = renderer.getViewport();
   cursorLogical.value = canvasToLogical(cx, cy, vp, true);
 
-  if (isPanning.value || draggingNodeId.value) {
+  if (isPanning.value || pendingBlankPan.value || draggingNodeId.value) {
     return;
   }
   updateHoverStateAt(cx, cy);
@@ -393,6 +439,20 @@ function handleMouseMove(event: MouseEvent) {
 function handleWindowMouseMove(event: MouseEvent) {
   if (!renderer) return;
   const vp = renderer.getViewport();
+
+  if (pendingBlankPan.value && !isPanning.value && mouseDownPos.value) {
+    const movedDist = Math.hypot(
+      event.clientX - mouseDownPos.value.clientX,
+      event.clientY - mouseDownPos.value.clientY,
+    );
+    if (movedDist > 4) {
+      pendingBlankPan.value = false;
+      isPanning.value = true;
+      hasDragged.value = true;
+    } else {
+      return;
+    }
+  }
 
   if (isPanning.value && lastPanClientPos.value) {
     const dx = event.clientX - lastPanClientPos.value.x;
@@ -472,6 +532,14 @@ function handleWindowMouseUp(event: MouseEvent) {
 
   const vp = renderer.getViewport();
   const { cx, cy } = getCanvasCoordsFromClient(event.clientX, event.clientY);
+
+  if (pendingBlankPan.value) {
+    pendingBlankPan.value = false;
+    lastPanClientPos.value = null;
+    mouseDownPos.value = null;
+    hasDragged.value = false;
+    return;
+  }
 
   if (isPanning.value) {
     isPanning.value = false;
@@ -554,10 +622,8 @@ function handleDoubleClick(event: MouseEvent) {
 function handleMouseLeave() {
   if (draggingNodeId.value || isPanning.value) return;
   hoveredNode.value = null;
-  if (hoveredRoute.value) {
-    hoveredRoute.value = null;
-    emit('hover-route', null);
-  }
+  hoveredRoute.value = null;
+  emitHoverRouteIfChanged(null);
   cursorLogical.value = null;
   syncRendererState();
 }
@@ -578,6 +644,8 @@ onMounted(() => {
       hoveredVehicleIndex: props.hoveredVehicleIndex,
       distanceScale: props.distanceScale,
       showAnimation: props.animating,
+      showNodeIds: props.showNodeIds,
+      altPeekBaseline: props.altPeekBaseline,
     },
     {
       onAnimationProgress: (progress) => {
@@ -626,6 +694,8 @@ watch(
     props.hoveredVehicleIndex,
     props.distanceScale,
     props.animationSpeed,
+    props.showNodeIds,
+    props.altPeekBaseline,
   ],
   () => {
     syncRendererState();
@@ -672,10 +742,23 @@ defineExpose({
 
         <span
           v-if="compareMode && baselineSolution"
-          class="inline-flex items-center gap-1 whitespace-nowrap"
+          class="inline-flex items-center gap-1 whitespace-nowrap text-slate-300"
         >
           <span class="inline-block w-3 border-t-2 border-dashed border-slate-400" />
           <span>最近邻</span>
+        </span>
+
+        <span
+          v-if="compareMode && baselineSolution"
+          data-testid="alt-peek-hint"
+          :class="[
+            'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9.5px] font-medium whitespace-nowrap transition',
+            altPeekBaseline
+              ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+              : 'border-slate-700/80 bg-slate-950/75 text-slate-300',
+          ]"
+        >
+          按住 Alt 透视基准
         </span>
 
         <span
@@ -739,6 +822,21 @@ defineExpose({
           <span>取消高亮</span>
         </button>
 
+        <button
+          type="button"
+          data-testid="toggle-node-ids"
+          :title="showNodeIds ? '隐藏画布客户编号' : '在画布客户节点旁显示编号 (c1, c2...)'"
+          @click="emit('update:showNodeIds', !showNodeIds)"
+          :class="[
+            'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap transition',
+            showNodeIds
+              ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+              : 'border-slate-700 bg-slate-950/80 text-slate-300 hover:border-slate-600 hover:bg-slate-800 hover:text-white',
+          ]"
+        >
+          显示编号
+        </button>
+
         <span
           data-testid="canvas-zoom-indicator"
           class="rounded border border-slate-700 bg-slate-950/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap tabular-nums text-slate-300"
@@ -759,110 +857,7 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 就地悬浮编辑条（点击节点后展示在画布上方） -->
-    <div
-      v-if="showInlineEditor && selectedNode"
-      data-testid="inline-node-editor"
-      class="flex shrink-0 items-center justify-between gap-2 border-b border-indigo-500/30 bg-indigo-950/60 px-3 py-1.5 text-[11px]"
-    >
-      <div class="flex min-w-0 flex-1 items-center gap-2">
-        <span
-          :class="[
-            'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold',
-            selectedNode.type === 'depot'
-              ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
-              : 'bg-indigo-600 text-white',
-          ]"
-        >
-          {{ selectedNode.id }}
-        </span>
-        <input
-          type="text"
-          aria-label="就地编辑节点名称"
-          :value="selectedNode.label"
-          @input="
-            emit('update-node', {
-              id: selectedNode.id,
-              label: ($event.target as HTMLInputElement).value,
-            })
-          "
-          class="min-w-0 max-w-[160px] flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-400"
-        />
-        <span class="text-[10px] tabular-nums text-slate-400">
-          ({{ selectedNode.x.toFixed(0) }}, {{ selectedNode.y.toFixed(0) }})
-        </span>
-      </div>
-
-      <div class="flex shrink-0 items-center gap-2">
-        <template v-if="selectedNode.type === 'customer'">
-          <span class="text-[10px] text-slate-400">需求</span>
-          <div class="inline-flex items-center overflow-hidden rounded border border-slate-700 bg-slate-900">
-            <button
-              type="button"
-              aria-label="减少需求"
-              @click="stepSelectedDemand(-0.5)"
-              class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
-            >
-              <Minus class="h-3 w-3" />
-            </button>
-            <input
-              type="number"
-              min="0"
-              max="200"
-              step="0.5"
-              aria-label="就地编辑客户需求"
-              :value="selectedNode.demand"
-              @input="
-                emit('update-node', {
-                  id: selectedNode.id,
-                  demand: Math.max(
-                    0,
-                    Math.round(
-                      (Number(($event.target as HTMLInputElement).value) || 0) * 10,
-                    ) / 10,
-                  ),
-                })
-              "
-              class="w-12 border-x border-slate-700 bg-slate-950 py-0.5 text-center text-[11px] font-bold tabular-nums text-slate-100 outline-none"
-            />
-            <button
-              type="button"
-              aria-label="增加需求"
-              @click="stepSelectedDemand(0.5)"
-              class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
-            >
-              <Plus class="h-3 w-3" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            data-testid="inline-delete-node"
-            aria-label="删除选中客户"
-            @click="emit('delete-node', selectedNode.id)"
-            class="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25"
-          >
-            <Trash2 class="h-3 w-3" />
-            <span>删除 (Del)</span>
-          </button>
-        </template>
-
-        <span v-else class="text-[10px] font-medium text-amber-300">
-          中心仓需求固定 0（可拖拽调整位置）
-        </span>
-
-        <button
-          type="button"
-          aria-label="关闭节点编辑"
-          @click="clearSelectedNode"
-          class="rounded p-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
-        >
-          <X class="h-3.5 w-3.5" />
-        </button>
-      </div>
-    </div>
-
-    <!-- 纯净画布绘图区（绝不滚动） -->
+    <!-- 纯净画布绘图区（绝不滚动；就地悬浮编辑条绝对定位，0px 高度跳动） -->
     <div ref="containerRef" class="relative min-h-0 flex-1 overflow-hidden bg-slate-950">
       <canvas
         ref="canvasRef"
@@ -874,6 +869,115 @@ defineExpose({
         @mouseleave="handleMouseLeave"
         @wheel.prevent="handleWheel"
       />
+
+      <!-- 单画布就地绝对定位悬浮编辑条（选中靠顶部边缘节点时自动翻至底部安全区） -->
+      <div
+        v-if="showInlineEditor && selectedNode"
+        data-testid="inline-node-editor"
+        @mousedown.stop
+        @dblclick.stop
+        @wheel.stop
+        :class="[
+          'absolute left-1/2 z-30 flex max-w-[calc(100%-20px)] -translate-x-1/2 items-center justify-between gap-2 rounded-xl border border-indigo-500/50 bg-slate-900/95 px-3 py-1.5 text-[11px] shadow-2xl backdrop-blur-md',
+          inlineEditorDockBottom ? 'bottom-3' : 'top-2.5',
+        ]"
+      >
+        <div class="flex min-w-0 items-center gap-2">
+          <span
+            :class="[
+              'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold',
+              selectedNode.type === 'depot'
+                ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                : 'bg-indigo-600 text-white',
+            ]"
+          >
+            {{ selectedNode.id }}
+          </span>
+          <input
+            type="text"
+            aria-label="就地编辑节点名称"
+            :value="selectedNode.label"
+            @input="
+              emit('update-node', {
+                id: selectedNode.id,
+                label: ($event.target as HTMLInputElement).value,
+              })
+            "
+            class="w-32 min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] font-semibold text-slate-100 outline-none focus:border-indigo-400"
+          />
+          <span class="shrink-0 font-mono text-[10px] tabular-nums text-slate-300">
+            ({{ selectedNode.x.toFixed(0) }}, {{ selectedNode.y.toFixed(0) }})
+          </span>
+        </div>
+
+        <div class="flex shrink-0 items-center gap-2">
+          <template v-if="selectedNode.type === 'customer'">
+            <span class="text-[10px] whitespace-nowrap text-slate-300">需求 (t)</span>
+            <div class="inline-flex items-center overflow-hidden rounded border border-slate-700 bg-slate-950">
+              <button
+                type="button"
+                aria-label="减少需求"
+                @click="stepSelectedDemand(-0.5)"
+                class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
+              >
+                <Minus class="h-3 w-3" />
+              </button>
+              <input
+                type="number"
+                min="0"
+                max="200"
+                step="0.5"
+                aria-label="就地编辑客户需求"
+                :value="selectedNode.demand"
+                @input="
+                  emit('update-node', {
+                    id: selectedNode.id,
+                    demand: Math.max(
+                      0,
+                      Math.round(
+                        (Number(($event.target as HTMLInputElement).value) || 0) * 10,
+                      ) / 10,
+                    ),
+                  })
+                "
+                class="w-12 border-x border-slate-700 bg-slate-950 py-0.5 text-center text-[11px] font-bold tabular-nums text-slate-100 outline-none"
+              />
+              <button
+                type="button"
+                aria-label="增加需求"
+                @click="stepSelectedDemand(0.5)"
+                class="px-1.5 py-0.5 text-slate-300 transition hover:bg-slate-800"
+              >
+                <Plus class="h-3 w-3" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="inline-delete-node"
+              aria-label="删除选中客户"
+              @click="emit('delete-node', selectedNode.id)"
+              class="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-rose-300 transition hover:bg-rose-500/25"
+            >
+              <Trash2 class="h-3 w-3" />
+              <span>删除 (Del)</span>
+            </button>
+          </template>
+
+          <span v-else class="text-[10px] font-medium whitespace-nowrap text-amber-300">
+            中心仓需求固定 0t（可拖拽调整位置）
+          </span>
+
+          <button
+            type="button"
+            aria-label="关闭节点编辑"
+            @click="clearSelectedNode"
+            class="rounded p-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
 
       <!-- 节点或车次悬浮暗色 Tooltip -->
       <div
@@ -930,7 +1034,7 @@ defineExpose({
                     : 'text-slate-100',
                 ]"
               >
-                {{ hoveredNode.demand }}
+                {{ hoveredNode.demand }} t
                 <span v-if="hoveredNode.demand > maxCapacity"> (超单车限重)</span>
               </span>
             </div>
@@ -962,7 +1066,7 @@ defineExpose({
             <div class="flex justify-between">
               <span>装载 / 满载率</span>
               <span class="font-semibold text-slate-100">
-                {{ hoveredRoute.totalLoad }} ({{ (hoveredRoute.loadRate * 100).toFixed(1) }}%)
+                {{ hoveredRoute.totalLoad.toFixed(1) }} t ({{ (hoveredRoute.loadRate * 100).toFixed(1) }}%)
               </span>
             </div>
             <div class="flex justify-between">
@@ -974,23 +1078,44 @@ defineExpose({
           </div>
         </template>
       </div>
+
+      <!-- 左下角极简单行图例胶囊（不遮挡主体路径） -->
+      <div
+        data-testid="canvas-legend"
+        class="pointer-events-none absolute bottom-2 left-2 z-10 flex items-center gap-2.5 rounded-md border border-slate-700/80 bg-slate-950/80 px-2 py-1 text-[10px] text-slate-300 backdrop-blur-xs"
+      >
+        <span class="inline-flex items-center gap-1 whitespace-nowrap">
+          <span class="inline-block h-2.5 w-2.5 rounded-[2px] border border-slate-950 bg-amber-500" />
+          <span>仓库</span>
+        </span>
+        <span class="inline-flex items-center gap-1 whitespace-nowrap">
+          <span class="inline-block h-2.5 w-2.5 rounded-full border border-slate-300 bg-slate-800" />
+          <span>客户(需求t)</span>
+        </span>
+      </div>
     </div>
 
-    <!-- 底部比例尺与键鼠操作提示栏 -->
+    <!-- 底部比例尺、固定鼠标坐标与常驻键鼠操作提示栏 -->
     <div
-      class="flex shrink-0 items-center justify-between gap-2 border-t border-slate-800 bg-slate-900/95 px-2.5 py-1 text-[10px] tabular-nums text-slate-400"
+      class="flex shrink-0 items-center justify-between gap-2 border-t border-slate-800 bg-slate-900/95 px-2.5 py-1 text-[10px] tabular-nums text-slate-300"
     >
-      <div class="flex shrink-0 items-center gap-1.5 font-medium whitespace-nowrap text-slate-300">
-        <span class="inline-block h-1.5 w-4 border-x-2 border-b-2 border-slate-400" />
-        <span>直线200≈{{ (200 * distanceScale).toFixed(1) }}km · 迂回×{{ detourFactor.toFixed(2) }}</span>
+      <div class="flex shrink-0 items-center gap-2 font-medium whitespace-nowrap text-slate-300">
+        <span class="inline-flex items-center gap-1.5">
+          <span class="inline-block h-1.5 w-4 border-x-2 border-b-2 border-slate-400" />
+          <span>直线200≈{{ (200 * distanceScale).toFixed(1) }}km · 迂回×{{ detourFactor.toFixed(2) }}</span>
+        </span>
+        <span
+          data-testid="canvas-cursor-coords"
+          class="inline-block min-w-[68px] font-mono text-[10px] text-slate-400"
+        >
+          {{ cursorLogical ? `(${cursorLogical.x.toFixed(0)}, ${cursorLogical.y.toFixed(0)})` : '(--, --)' }}
+        </span>
       </div>
-      <div class="min-w-0 truncate text-right">
-        <template v-if="cursorLogical">
-          ({{ cursorLogical.x.toFixed(0) }}, {{ cursorLogical.y.toFixed(0) }})
-        </template>
-        <template v-else>
-          双击加点 · 滚轮缩放 · 空格/中键拖
-        </template>
+      <div
+        data-testid="canvas-hint-bar"
+        class="min-w-0 truncate text-right text-slate-300"
+      >
+        左键拖平移 · 滚轮缩放 · 双击加点
       </div>
     </div>
   </div>
