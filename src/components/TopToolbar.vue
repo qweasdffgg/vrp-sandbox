@@ -14,7 +14,6 @@ import {
   Play,
   Redo2,
   RotateCcw,
-  Truck,
   Undo2,
   Upload,
   Zap,
@@ -85,6 +84,7 @@ const emit = defineEmits<{
 }>();
 
 const fileInputRef = ref<HTMLInputElement | null>(null);
+const brandLogoUrl = `${import.meta.env.BASE_URL}favicon.svg?v=2`;
 
 const viewModeOptions: readonly { id: CanvasViewMode; label: string }[] = [
   { id: 'split', label: '分屏' },
@@ -174,11 +174,14 @@ function handleJsonFileSelected(event: Event) {
       </button>
 
       <div class="flex shrink-0 items-center gap-1.5">
-        <div
-          class="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs"
-        >
-          <Truck class="h-4 w-4" />
-        </div>
+        <img
+          :src="brandLogoUrl"
+          alt="智途 VRP 品牌图标"
+          width="28"
+          height="28"
+          data-testid="brand-logo-icon"
+          class="h-7 w-7 shrink-0 rounded-lg shadow-xs"
+        />
         <span class="text-xs font-bold tracking-tight whitespace-nowrap text-slate-50">
           智途 VRP
         </span>
