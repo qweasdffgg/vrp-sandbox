@@ -2,9 +2,56 @@ import {
   DEFAULT_DETOUR_FACTOR,
   resolveDetourFactor,
 } from '../algorithms/distance';
-import type { VehicleConfig, VrpNode, VrpSolution } from '../types/vrp';
+import type {
+  VehicleConfig,
+  VehicleRoute,
+  VrpNode,
+  VrpSolution,
+} from '../types/vrp';
 
 export type CanvasViewMode = 'split' | 'optimized' | 'baseline' | 'compare';
+
+export const PACK_SANDBOX_URL = 'https://pack-sandbox.pages.dev';
+export const ZHITU_PACK_SCHEMA_VERSION = 'zhitu-pack-v1' as const;
+
+export type PackCargoCategory =
+  | 'heavy'
+  | 'pallet'
+  | 'standard'
+  | 'fragile'
+  | 'long';
+
+export interface PackContainerSpec {
+  id: string;
+  name: string;
+  lengthMm: number;
+  widthMm: number;
+  heightMm: number;
+  maxWeightKg: number;
+  description: string;
+}
+
+export interface PackCargoSku {
+  skuId: string;
+  name: string;
+  category: PackCargoCategory;
+  lengthMm: number;
+  widthMm: number;
+  heightMm: number;
+  weightKg: number;
+  quantity: number;
+  keepUp: boolean;
+  fragile: boolean;
+  maxTopLoadKg: number;
+  color: string;
+}
+
+export interface ZhituPackExportV1 {
+  schemaVersion: typeof ZHITU_PACK_SCHEMA_VERSION;
+  exportedAt: string;
+  container: PackContainerSpec;
+  skus: PackCargoSku[];
+}
 
 const UTF8_BOM = '\uFEFF';
 
@@ -245,6 +292,211 @@ export function parseScenarioJson(rawText: string): {
   }
 
   throw new Error('JSON 根节点必须为节点数组或包含 nodes 的算例对象');
+}
+
+interface BoxProfileTemplate {
+  category: PackCargoCategory;
+  lengthMm: number;
+  widthMm: number;
+  heightMm: number;
+  keepUp: boolean;
+  fragile: boolean;
+  topLoadFactor: number;
+  colors: readonly string[];
+}
+
+const STANDARD_BOX_PROFILES: readonly BoxProfileTemplate[] = [
+  {
+    category: 'heavy',
+    lengthMm: 880,
+    widthMm: 680,
+    heightMm: 640,
+    keepUp: true,
+    fragile: false,
+    topLoadFactor: 4.5,
+    colors: ['#D97706', '#EA580C', '#B45309'],
+  },
+  {
+    category: 'pallet',
+    lengthMm: 1050,
+    widthMm: 760,
+    heightMm: 620,
+    keepUp: true,
+    fragile: false,
+    topLoadFactor: 4.0,
+    colors: ['#0891B2', '#0284C7', '#0D9488'],
+  },
+  {
+    category: 'standard',
+    lengthMm: 780,
+    widthMm: 580,
+    heightMm: 560,
+    keepUp: false,
+    fragile: false,
+    topLoadFactor: 3.2,
+    colors: ['#4F46E5', '#2563EB', '#7C3AED'],
+  },
+  {
+    category: 'long',
+    lengthMm: 1280,
+    widthMm: 480,
+    heightMm: 460,
+    keepUp: false,
+    fragile: false,
+    topLoadFactor: 3.2,
+    colors: ['#059669', '#10B981', '#0F766E'],
+  },
+  {
+    category: 'standard',
+    lengthMm: 720,
+    widthMm: 540,
+    heightMm: 520,
+    keepUp: false,
+    fragile: false,
+    topLoadFactor: 3.0,
+    colors: ['#3B82F6', '#6366F1', '#8B5CF6'],
+  },
+];
+
+const FRAGILE_BOX_PROFILE: BoxProfileTemplate = {
+  category: 'fragile',
+  lengthMm: 640,
+  widthMm: 500,
+  heightMm: 460,
+  keepUp: true,
+  fragile: true,
+  topLoadFactor: 0,
+  colors: ['#E11D48', '#F43F5E', '#DB2777'],
+};
+
+function fnv1aHash32(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+function resolveContainerMaxWeightKg(maxCapacity: number): number {
+  if (!Number.isFinite(maxCapacity) || maxCapacity <= 0) {
+    return 4500;
+  }
+  const converted =
+    maxCapacity <= 200
+      ? Math.round(maxCapacity * 1000)
+      : Math.round(maxCapacity);
+  return Math.min(200000, Math.max(100, converted));
+}
+
+/**
+ * 将单条 VRP 车辆路径确定性转换为 `zhitu-pack-v1` 标准货单结构，
+ * 100% 兼容智途 3D 智能装箱沙盘（pack-sandbox）bomIO.ts 导入校验。
+ */
+export function buildRoutePackExport(
+  route: VehicleRoute,
+  nodes: readonly VrpNode[],
+  config: VehicleConfig,
+  exportedAt = new Date().toISOString(),
+): ZhituPackExportV1 {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const maxWeightKg = resolveContainerMaxWeightKg(config.maxCapacity);
+  const demandInTonnes =
+    !Number.isFinite(config.maxCapacity) ||
+    config.maxCapacity <= 0 ||
+    config.maxCapacity <= 200;
+
+  const container: PackContainerSpec = {
+    id: 'truck-42',
+    name: '4.2m 城配厢式货车（来自 VRP 路线）',
+    lengthMm: 4200,
+    widthMm: 2100,
+    heightMm: 2100,
+    maxWeightKg,
+    description: '由智途 VRP 单车路线导出',
+  };
+
+  const skus: PackCargoSku[] = [];
+  const usedSkuIds = new Set<string>();
+  const vehicleNumber = route.vehicleIndex + 1;
+  let stopOrder = 0;
+
+  for (const nodeId of route.nodeIds) {
+    const node = nodeMap.get(nodeId);
+    if (!node || node.type !== 'customer') continue;
+    stopOrder++;
+
+    const rawDemand = Number.isFinite(node.demand) ? Math.max(0, node.demand) : 0;
+    const demandKg = demandInTonnes
+      ? Math.max(10, Math.round(rawDemand * 1000))
+      : Math.max(1, Math.round(rawDemand));
+    const demandShare = demandKg / maxWeightKg;
+    const quantity = Math.max(1, Math.min(24, Math.round(demandShare * 28)));
+    const weightKg = Math.max(
+      1,
+      Math.floor((demandKg / quantity) * 10) / 10,
+    );
+
+    const hash = fnv1aHash32(`${route.vehicleIndex}:${node.id}`);
+    const useFragile = demandShare <= 0.16 && hash % 5 === 4;
+    const profile = useFragile
+      ? FRAGILE_BOX_PROFILE
+      : STANDARD_BOX_PROFILES[hash % STANDARD_BOX_PROFILES.length];
+    const color = profile.colors[(hash >>> 4) % profile.colors.length];
+
+    const sanitizedNodeId = node.id.replace(/[^a-zA-Z0-9_-]/g, '') || `S${stopOrder}`;
+    let skuId = `VRP-V${vehicleNumber}-${sanitizedNodeId}`;
+    if (usedSkuIds.has(skuId)) {
+      skuId = `${skuId}-${stopOrder}`;
+    }
+    usedSkuIds.add(skuId);
+
+    const maxTopLoadKg = profile.fragile
+      ? 0
+      : Math.max(10, Math.round(weightKg * profile.topLoadFactor * 10) / 10);
+
+    skus.push({
+      skuId,
+      name: `${stopOrder}站·${node.label}`,
+      category: profile.category,
+      lengthMm: profile.lengthMm,
+      widthMm: profile.widthMm,
+      heightMm: profile.heightMm,
+      weightKg,
+      quantity,
+      keepUp: profile.keepUp,
+      fragile: profile.fragile,
+      maxTopLoadKg,
+      color,
+    });
+  }
+
+  return {
+    schemaVersion: ZHITU_PACK_SCHEMA_VERSION,
+    exportedAt,
+    container,
+    skus,
+  };
+}
+
+export function exportRouteToPackJson(
+  route: VehicleRoute,
+  nodes: readonly VrpNode[],
+  config: VehicleConfig,
+): {
+  filename: string;
+  json: string;
+  payload: ZhituPackExportV1;
+  totalPieces: number;
+} {
+  const payload = buildRoutePackExport(route, nodes, config);
+  const totalPieces = payload.skus.reduce((sum, s) => sum + s.quantity, 0);
+  return {
+    filename: `vrp-route-${route.vehicleIndex + 1}-pack.json`,
+    json: JSON.stringify(payload, null, 2),
+    payload,
+    totalPieces,
+  };
 }
 
 export function downloadTextFile(

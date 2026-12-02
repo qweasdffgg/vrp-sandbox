@@ -7,7 +7,15 @@ import {
   toRaw,
   watch,
 } from 'vue';
-import { Minus, Plus, SlidersHorizontal, Trash2, X } from 'lucide-vue-next';
+import {
+  Box,
+  ExternalLink,
+  Minus,
+  Plus,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-vue-next';
 import {
   getOptimizationShortLabel,
   solveClarkeWright2Opt,
@@ -37,10 +45,16 @@ import {
 import type {
   OptimizationLevel,
   VehicleConfig,
+  VehicleRoute,
   VrpNode,
   VrpSolution,
 } from './types/vrp';
-import type { CanvasViewMode } from './utils/export';
+import {
+  PACK_SANDBOX_URL,
+  downloadTextFile,
+  exportRouteToPackJson,
+  type CanvasViewMode,
+} from './utils/export';
 import {
   cloneSnapshot,
   hasPositionChanged,
@@ -161,6 +175,12 @@ const showAlgorithmModal = ref<boolean>(false);
 const showOnboarding = ref<boolean>(false);
 const randomSeed = ref<string>('2026');
 const ioNotice = ref<{ type: 'success' | 'error'; text: string } | null>(null);
+const packExportToast = ref<{
+  filename: string;
+  vehicleNumber: number;
+  skuCount: number;
+  totalPieces: number;
+} | null>(null);
 
 // 空格键状态：按住+左键拖拽平移，轻按立即运行重算
 const spaceKeyDown = ref<boolean>(false);
@@ -186,6 +206,7 @@ let vrpWorker: Worker | null = null;
 let solveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let locatePulseTimer: ReturnType<typeof setTimeout> | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+let packToastTimer: ReturnType<typeof setTimeout> | null = null;
 let latestRequestId = 0;
 
 const customerCount = computed(
@@ -581,6 +602,9 @@ onBeforeUnmount(() => {
   if (noticeTimer !== null) {
     clearTimeout(noticeTimer);
   }
+  if (packToastTimer !== null) {
+    clearTimeout(packToastTimer);
+  }
   vrpWorker?.terminate();
   vrpWorker = null;
 });
@@ -607,6 +631,45 @@ function handleIoNotice(notice: { type: 'success' | 'error'; text: string }) {
     ioNotice.value = null;
     noticeTimer = null;
   }, 4500);
+}
+
+function dismissPackExportToast() {
+  packExportToast.value = null;
+  if (packToastTimer !== null) {
+    clearTimeout(packToastTimer);
+    packToastTimer = null;
+  }
+}
+
+function handleExportRoutePack(route: VehicleRoute) {
+  const exported = exportRouteToPackJson(route, nodes.value, config.value);
+  if (exported.payload.skus.length === 0) {
+    handleIoNotice({
+      type: 'error',
+      text: '该车次暂无有效客户货物可导出',
+    });
+    return;
+  }
+
+  downloadTextFile(
+    exported.filename,
+    exported.json,
+    'application/json;charset=utf-8;',
+  );
+
+  packExportToast.value = {
+    filename: exported.filename,
+    vehicleNumber: route.vehicleIndex + 1,
+    skuCount: exported.payload.skus.length,
+    totalPieces: exported.totalPieces,
+  };
+  if (packToastTimer !== null) {
+    clearTimeout(packToastTimer);
+  }
+  packToastTimer = setTimeout(() => {
+    packExportToast.value = null;
+    packToastTimer = null;
+  }, 8500);
 }
 
 function handleSelectScenario(id: string) {
@@ -1264,6 +1327,7 @@ function handleImportScenario(payload: {
           @select-route="selectedRouteTarget = $event"
           @hover-route="hoveredRouteTarget = $event"
           @locate-node="handleLocateNode"
+          @export-route-pack="handleExportRoutePack"
         />
       </aside>
     </div>
@@ -1307,5 +1371,46 @@ function handleImportScenario(payload: {
       :open="showAlgorithmModal"
       @close="showAlgorithmModal = false"
     />
+
+    <!-- 导出至 3D 装箱沙盘暗色 Toast 提示（含快捷跳转） -->
+    <div
+      v-if="packExportToast"
+      role="status"
+      data-testid="pack-export-toast"
+      class="fixed right-4 bottom-10 z-50 flex max-w-md items-center gap-3 rounded-xl border border-cyan-500/40 bg-slate-900/95 px-3.5 py-2.5 text-xs text-slate-100 shadow-2xl backdrop-blur-md"
+    >
+      <div
+        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-cyan-500/35 bg-cyan-500/15 text-cyan-300"
+      >
+        <Box class="h-4 w-4" />
+      </div>
+      <div class="min-w-0 flex-1">
+        <div class="font-semibold text-slate-50">
+          已导出车次 #{{ packExportToast.vehicleNumber }} 装箱货单
+        </div>
+        <div class="mt-0.5 truncate text-[10.5px] text-slate-300">
+          <span class="font-mono text-cyan-300">{{ packExportToast.filename }}</span>
+          · {{ packExportToast.skuCount }} 种 SKU / {{ packExportToast.totalPieces }} 件
+        </div>
+      </div>
+      <a
+        :href="PACK_SANDBOX_URL"
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="toast-open-pack-sandbox"
+        class="inline-flex shrink-0 items-center gap-1 rounded-md border border-cyan-400/50 bg-cyan-500/20 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-cyan-100 transition hover:bg-cyan-500/30"
+      >
+        <span>前往 3D 装箱沙盘</span>
+        <ExternalLink class="h-3 w-3" />
+      </a>
+      <button
+        type="button"
+        aria-label="关闭导出提示"
+        @click="dismissPackExportToast"
+        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
+    </div>
   </div>
 </template>

@@ -4,6 +4,7 @@ import {
   BookOpen,
   Compass,
   Cpu,
+  ExternalLink,
   FileJson,
   FileSpreadsheet,
   PanelLeftClose,
@@ -27,6 +28,7 @@ import type {
   VrpSolution,
 } from '../types/vrp';
 import {
+  PACK_SANDBOX_URL,
   downloadTextFile,
   exportDispatchCsv,
   exportScenarioJson,
@@ -186,6 +188,30 @@ function handleJsonFileSelected(event: Event) {
           智途 VRP
         </span>
       </div>
+
+      <!-- 智途双件套暗色模块切换胶囊 -->
+      <nav
+        aria-label="智途双件套模块切换"
+        data-testid="dual-suite-nav"
+        class="flex shrink-0 items-center rounded-full border border-slate-800 bg-slate-950 p-0.5 text-[10.5px]"
+      >
+        <span
+          class="rounded-full border border-indigo-500/40 bg-indigo-500/20 px-2 py-0.5 font-semibold whitespace-nowrap text-indigo-200"
+        >
+          路径规划 VRP
+        </span>
+        <a
+          :href="PACK_SANDBOX_URL"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="link-pack-sandbox"
+          title="在新标签页打开智途 3D 智能装箱沙盘（pack-sandbox.pages.dev）"
+          class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium whitespace-nowrap text-slate-400 transition hover:text-cyan-300"
+        >
+          <span>3D 智能装箱</span>
+          <ExternalLink class="h-3 w-3 opacity-80" />
+        </a>
+      </nav>
 
       <div class="h-5 w-px shrink-0 bg-slate-800" />
 

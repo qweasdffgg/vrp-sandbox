@@ -9,7 +9,17 @@
 
 一款纯前端零后端依赖的 **带容量约束车辆路径规划（CVRP）高密度暗色桌面工作台**。内置高分屏 HTML5 Canvas 交互地图、Web Worker 后台并发求解引擎、**最近邻贪心（Nearest Neighbor）** 与 **平行 Clarke-Wright + 单路径 2-Opt + 跨路径局部搜索** 双算法分屏实时对比看板（建议在 **1280px 及以上** 桌面端浏览器中使用，`< 1024px` 视口自动展示桌面大屏引导提示）。
 
-> **在线演示（Cloudflare Pages）**：[https://vrp-sandbox.pages.dev](https://vrp-sandbox.pages.dev)
+> **在线演示（Cloudflare Pages）**：[https://vrp-sandbox.pages.dev](https://vrp-sandbox.pages.dev)  
+> **兄弟项目（3D 智能装箱）**：[智途 · 3D 智能装箱沙盘（pack-sandbox.pages.dev）](https://pack-sandbox.pages.dev)
+
+---
+
+## 智途物流优化双件套
+
+本项目与 **[智途 · 3D 智能装箱沙盘（pack-sandbox）](https://pack-sandbox.pages.dev)** 共同构成 **「智途物流优化双件套」**，打通 **「怎么送（VRP 路径规划）」+「怎么装（3D Bin Packing）」** 的完整物流优化闭环：
+
+- **顶栏一键互跳**：顶部工具栏内置暗色双模块切换胶囊，可在「路径规划 VRP」与「3D 智能装箱」之间快速切换。
+- **单车货单联动（`zhitu-pack-v1`）**：在右侧「派车车次明细」中点击任意车次的 **「导出至 3D 装箱」**，即可将该车服务的全部客户需求确定性导出为 `vrp-route-<车号>-pack.json`（符合 `zhitu-pack-v1` 标准契约与毫米整数装箱校验），直接导入 [https://pack-sandbox.pages.dev](https://pack-sandbox.pages.dev) 进行 3D 货厢装载优化与重心诊断。
 
 ---
 

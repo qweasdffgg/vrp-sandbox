@@ -26,7 +26,12 @@ import {
   evaluateSolutionComparison,
   resolveDetourFactor,
 } from '../algorithms/distance';
-import type { VehicleConfig, VrpNode, VrpSolution } from '../types/vrp';
+import type {
+  VehicleConfig,
+  VehicleRoute,
+  VrpNode,
+  VrpSolution,
+} from '../types/vrp';
 import type { CanvasViewMode } from '../utils/export';
 import {
   formatLocalSearchSummary,
@@ -72,6 +77,7 @@ const emit = defineEmits<{
     payload: { scheme: 'optimized' | 'baseline'; vehicleIndex: number } | null,
   ): void;
   (e: 'locate-node', nodeId: string): void;
+  (e: 'export-route-pack', route: VehicleRoute): void;
 }>();
 
 const compareChartEl = ref<HTMLDivElement | null>(null);
@@ -892,6 +898,7 @@ watch(
           $event === null ? null : { scheme: inspectedScheme, vehicleIndex: $event },
         )
       "
+      @export-route-pack="emit('export-route-pack', $event)"
     />
   </div>
 </template>

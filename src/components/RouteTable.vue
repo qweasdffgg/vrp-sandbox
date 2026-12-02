@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { ChevronDown, ChevronRight, Truck } from 'lucide-vue-next';
-import type { VehicleConfig, VrpNode, VrpSolution } from '../types/vrp';
+import { Box, ChevronDown, ChevronRight, Truck } from 'lucide-vue-next';
+import type {
+  VehicleConfig,
+  VehicleRoute,
+  VrpNode,
+  VrpSolution,
+} from '../types/vrp';
 
 const props = withDefaults(
   defineProps<{
@@ -28,6 +33,7 @@ const emit = defineEmits<{
   (e: 'update:activeScheme', scheme: 'optimized' | 'baseline'): void;
   (e: 'select-route', vehicleIndex: number | null): void;
   (e: 'hover-route', vehicleIndex: number | null): void;
+  (e: 'export-route-pack', route: VehicleRoute): void;
 }>();
 
 const expandedKeys = ref<Set<string>>(new Set());
@@ -228,6 +234,24 @@ function handleRowClick(vehicleIndex: number) {
           <span class="text-[10px] font-semibold whitespace-nowrap tabular-nums text-slate-200">
             {{ route.totalLoad.toFixed(1) }}/{{ config.maxCapacity }}t ({{ (route.loadRate * 100).toFixed(0) }}%)
           </span>
+        </div>
+
+        <!-- 路线明细操作栏：一键导出单车货单至 3D 装箱沙盘 -->
+        <div class="mt-1.5 flex items-center justify-between gap-2">
+          <span class="text-[9.5px] text-slate-400">
+            {{ isRouteExpanded(route.vehicleIndex) ? '点击收起站点明细' : '点击展开站点明细' }}
+          </span>
+          <button
+            type="button"
+            :data-testid="`export-route-pack-${activeScheme}-${route.vehicleIndex}`"
+            :disabled="Math.max(0, route.nodeIds.length - 2) === 0"
+            title="导出本车客户需求为 zhitu-pack-v1 JSON，可直接导入智途 3D 智能装箱沙盘"
+            @click.stop="emit('export-route-pack', route)"
+            class="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-cyan-200 transition hover:border-cyan-400/60 hover:bg-cyan-500/20 hover:text-cyan-100 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Box class="h-3 w-3 text-cyan-300" />
+            <span>导出至 3D 装箱</span>
+          </button>
         </div>
 
         <!-- 收起态：简洁预览 + 展开提示 -->
